@@ -4,6 +4,9 @@
   "name": "cholen-cha-khai",
   "compatibility_date": "2025-03-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "MODERATION_POLICY": "auto_approve"
+  },
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
