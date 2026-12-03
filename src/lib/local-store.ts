@@ -68,6 +68,14 @@ const EMPTY_DB: LocalDatabaseSchema = {
   contributions: [],
 };
 
+let memoryFallback: LocalDatabaseSchema = {
+  tea_stalls: [],
+  reviews: [],
+  photos: [],
+  reports: [],
+  contributions: [],
+};
+
 export async function readLocalStore(): Promise<LocalDatabaseSchema> {
   try {
     const raw = await fs.readFile(getStorePath(), "utf-8");
@@ -80,19 +88,18 @@ export async function readLocalStore(): Promise<LocalDatabaseSchema> {
       contributions: parsed.contributions ?? [],
     };
   } catch {
-    return {
-      tea_stalls: [],
-      reviews: [],
-      photos: [],
-      reports: [],
-      contributions: [],
-    };
+    return memoryFallback;
   }
 }
 
 export async function writeLocalStore(data: LocalDatabaseSchema): Promise<void> {
-  await fs.mkdir(getDataDir(), { recursive: true });
-  await fs.writeFile(getStorePath(), JSON.stringify(data, null, 2), "utf-8");
+  memoryFallback = data;
+  try {
+    await fs.mkdir(getDataDir(), { recursive: true });
+    await fs.writeFile(getStorePath(), JSON.stringify(data, null, 2), "utf-8");
+  } catch {
+    // Serverless/Worker environments without writable filesystem fall back to memory
+  }
 }
 
 export async function saveLocalUpload(
