@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #faf7f0;
+  --color-sand: #f2ece0;
+  --color-forest: #1a3a2a;
+  --color-forest-dark: #12291e;
+  --color-tea-green: #2f6347;
+  --color-sage: #6d8575;
+  --color-sage-soft: #e6ede8;
+  --color-amber-tea: #c47b2b;
+  --color-terracotta: #b8543b;
+  --color-ink: #1b241e;
+  --color-ink-muted: #56645b;
+  --color-border-warm: #e2dac9;
+
+  --font-sans: var(--font-plus-jakarta), var(--font-noto-bengali), "Noto Sans Bengali", system-ui, sans-serif;
+  --font-display: var(--font-hind-siliguri), var(--font-noto-bengali), var(--font-plus-jakarta), sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: #faf7f0;
+    color: #1b241e;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    background-color: #faf7f0;
+    color: #1b241e;
+    font-family: var(--font-sans);
+    line-height: 1.65;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+}
+
+/* Subtle dot-grid paper texture for editorial warmth */
+.bg-tea-paper {
+  background-color: #faf7f0;
+  background-image: radial-gradient(rgba(26, 58, 42, 0.06) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Custom scrollbar for desktop panels */
+.tea-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.tea-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tea-scroll::-webkit-scrollbar-thumb {
+  background-color: #d3cbb9;
+  border-radius: 9999px;
+}
+
+.tea-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: #a99f8b;
+}
