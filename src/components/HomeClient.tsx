@@ -17,7 +17,6 @@ import { ConfigNoticeBanner } from "@/components/ConfigNoticeBanner";
 import { InteractiveTeaMap } from "@/components/InteractiveTeaMap";
 import { TeaStallCard } from "@/components/TeaStallCard";
 import { useLanguage } from "@/context/LanguageContext";
-import { hasGoogleMapsApiKey } from "@/lib/google-maps";
 import { TEA_TYPES } from "@/lib/tea-types";
 import { PlatformStats, TeaStall } from "@/types/tea-stall";
 
@@ -35,19 +34,15 @@ export function HomeClient({
   const { lang, t } = useLanguage();
   const [selectedStall, setSelectedStall] = useState<TeaStall | null>(null);
   const hasRealData = stats.total_stalls > 0;
-  const missingMapsKey = !hasGoogleMapsApiKey();
   const usingLocalFallback = stats.backend_mode === "local_dev";
 
   return (
     <div className="bg-tea-paper">
       {/* Hero Section */}
       <section className="mx-auto max-w-7xl px-4 pb-12 pt-8 sm:px-6 lg:px-8 lg:pt-14">
-        {(missingMapsKey || usingLocalFallback) && (
+        {usingLocalFallback && (
           <div className="mb-6">
-            <ConfigNoticeBanner
-              missingGoogleMaps={missingMapsKey}
-              usingLocalFallback={usingLocalFallback}
-            />
+            <ConfigNoticeBanner usingLocalFallback={usingLocalFallback} />
           </div>
         )}
 

@@ -1,8 +1,12 @@
 import crypto from "crypto";
+import { D1DatabaseBinding, getCloudflareD1 } from "@/lib/d1";
 import { haversineDistanceMeters, nameSimilarity } from "@/lib/geo";
 import {
+  LocalDatabaseSchema,
   readLocalStore,
   saveLocalUpload,
+  StoredContributionRecord,
+  StoredReportRecord,
   StoredStallRecord,
   writeLocalStore,
 } from "@/lib/local-store";
@@ -71,6 +75,58 @@ export interface CreateReviewInput {
 
 export function getModerationPolicy(): "queue" | "auto_approve" {
   return process.env.MODERATION_POLICY === "auto_approve" ? "auto_approve" : "queue";
+}
+
+async function readD1Store(d1: D1DatabaseBinding): Promise<LocalDatabaseSchema> {
+  const [stallsRes, reviewsRes, photosRes, reportsRes, contribsRes] = await Promise.all([
+    d1.prepare("SELECT * FROM tea_stalls").all<Record<string, unknown>>(),
+    d1.prepare("SELECT * FROM reviews").all<TeaStallReview>(),
+    d1.prepare("SELECT * FROM photos").all<TeaStallPhoto>(),
+    d1.prepare("SELECT * FROM reports").all<StoredReportRecord>(),
+    d1.prepare("SELECT * FROM contributions").all<StoredContributionRecord>(),
+  ]);
+
+  const tea_stalls: StoredStallRecord[] = (stallsRes.results ?? []).map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    description: row.description ? String(row.description) : null,
+    district: String(row.district),
+    upazila: String(row.upazila),
+    address: String(row.address),
+    latitude: Number(row.latitude),
+    longitude: Number(row.longitude),
+    tea_price: row.tea_price !== null && row.tea_price !== undefined ? Number(row.tea_price) : null,
+    tea_types: (() => {
+      try {
+        return JSON.parse(String(row.tea_types || "[]")) as TeaType[];
+      } catch {
+        return [];
+      }
+    })(),
+    status: String(row.status) as StallStatus,
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  }));
+
+  return {
+    tea_stalls,
+    reviews: reviewsRes.results ?? [],
+    photos: photosRes.results ?? [],
+    reports: reportsRes.results ?? [],
+    contributions: contribsRes.results ?? [],
+  };
+}
+
+async function readActiveStore(): Promise<{
+  db: LocalDatabaseSchema;
+  mode: "cloudflare_d1" | "local_dev";
+  d1: D1DatabaseBinding | null;
+}> {
+  const d1 = await getCloudflareD1();
+  if (d1) {
+    return { db: await readD1Store(d1), mode: "cloudflare_d1", d1 };
+  }
+  return { db: await readLocalStore(), mode: "local_dev", d1: null };
 }
 
 function hydrateLocalStall(
@@ -162,8 +218,8 @@ export async function listStalls(filters: StallQueryFilters = {}): Promise<TeaSt
     }
   }
 
-  // Fallback to local development store when Supabase isn't configured yet
-  const db = await readLocalStore();
+  // Cloudflare D1 or local development store fallback when Supabase isn't configured
+  const { db } = await readActiveStore();
   const approvedStalls = db.tea_stalls.filter((s) => s.status === "approved");
   const approvedIds = new Set(approvedStalls.map((s) => s.id));
   const approvedReviews = db.reviews.filter((r) => approvedIds.has(r.tea_stall_id));
@@ -308,7 +364,7 @@ export async function getStallById(
     };
   }
 
-  const db = await readLocalStore();
+  const { db } = await readActiveStore();
   const stall = db.tea_stalls.find((s) => s.id === id && s.status === "approved");
   if (!stall) return null;
 
@@ -340,7 +396,7 @@ export async function getPlatformStats(): Promise<PlatformStats> {
     }
   }
 
-  const db = await readLocalStore();
+  const { db, mode } = await readActiveStore();
   const approved = db.tea_stalls.filter((s) => s.status === "approved");
   const approvedIds = new Set(approved.map((s) => s.id));
   const districts = new Set(approved.map((s) => s.district.trim().toLowerCase()));
@@ -350,7 +406,7 @@ export async function getPlatformStats(): Promise<PlatformStats> {
     total_contributions: db.contributions.length,
     districts_covered: districts.size,
     total_ratings: db.reviews.filter((r) => approvedIds.has(r.tea_stall_id)).length,
-    backend_mode: "local_dev",
+    backend_mode: mode,
   };
 }
 
@@ -472,8 +528,8 @@ export async function createStallSubmission(
     return { id: stallId, status: initialStatus };
   }
 
-  // Local dev fallback
-  const db = await readLocalStore();
+  // Cloudflare D1 or Local dev fallback
+  const { db, d1 } = await readActiveStore();
   for (const existing of db.tea_stalls) {
     if (existing.status === "rejected") continue;
     const dist = haversineDistanceMeters(
@@ -490,6 +546,110 @@ export async function createStallSubmission(
 
   const now = new Date().toISOString();
   const stallId = crypto.randomUUID();
+  const contribId = crypto.randomUUID();
+  const contribStatus = initialStatus === "approved" ? "approved" : "pending";
+
+  const initialReview = hasFullRating
+    ? {
+        id: crypto.randomUUID(),
+        tea_stall_id: stallId,
+        taste_rating: input.taste_rating!,
+        price_rating: input.price_rating!,
+        environment_rating: input.environment_rating!,
+        cleanliness_rating: input.cleanliness_rating!,
+        service_rating: input.service_rating!,
+        overall_rating: calculateReviewOverall({
+          taste_rating: input.taste_rating!,
+          price_rating: input.price_rating!,
+          environment_rating: input.environment_rating!,
+          cleanliness_rating: input.cleanliness_rating!,
+          service_rating: input.service_rating!,
+        }),
+        review_text: input.review_text ?? null,
+        created_at: now,
+      }
+    : null;
+
+  let photoUrl: string | null = null;
+  if (photo) {
+    if (d1) {
+      // Store compact Data URI directly in D1 when no object storage is configured
+      if (photo.buffer.byteLength <= 1_500_000) {
+        photoUrl = `data:${photo.mimeType};base64,${photo.buffer.toString("base64")}`;
+      }
+    } else {
+      const ext =
+        photo.mimeType === "image/png"
+          ? "png"
+          : photo.mimeType === "image/webp"
+            ? "webp"
+            : "jpg";
+      photoUrl = await saveLocalUpload(`${stallId}-${crypto.randomUUID()}.${ext}`, photo.buffer);
+    }
+  }
+
+  if (d1) {
+    await d1
+      .prepare(
+        `INSERT INTO tea_stalls (id, name, description, district, upazila, address, latitude, longitude, tea_price, tea_types, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        stallId,
+        input.name,
+        input.description,
+        input.district,
+        input.upazila,
+        input.address,
+        input.latitude,
+        input.longitude,
+        input.tea_price,
+        JSON.stringify(input.tea_types),
+        initialStatus,
+        now,
+        now
+      )
+      .run();
+
+    await d1
+      .prepare(
+        `INSERT INTO contributions (id, tea_stall_id, submission_status, submitted_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .bind(contribId, stallId, contribStatus, now)
+      .run();
+
+    if (initialReview) {
+      await d1
+        .prepare(
+          `INSERT INTO reviews (id, tea_stall_id, taste_rating, price_rating, environment_rating, cleanliness_rating, service_rating, overall_rating, review_text, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          initialReview.id,
+          stallId,
+          initialReview.taste_rating,
+          initialReview.price_rating,
+          initialReview.environment_rating,
+          initialReview.cleanliness_rating,
+          initialReview.service_rating,
+          initialReview.overall_rating,
+          initialReview.review_text,
+          now
+        )
+        .run();
+    }
+
+    if (photoUrl) {
+      await d1
+        .prepare(`INSERT INTO photos (id, tea_stall_id, image_url, created_at) VALUES (?, ?, ?, ?)`)
+        .bind(crypto.randomUUID(), stallId, photoUrl, now)
+        .run();
+    }
+
+    return { id: stallId, status: initialStatus };
+  }
+
   db.tea_stalls.push({
     id: stallId,
     name: input.name,
@@ -507,42 +667,21 @@ export async function createStallSubmission(
   });
 
   db.contributions.push({
-    id: crypto.randomUUID(),
+    id: contribId,
     tea_stall_id: stallId,
-    submission_status: initialStatus === "approved" ? "approved" : "pending",
+    submission_status: contribStatus,
     submitted_at: now,
   });
 
-  if (hasFullRating) {
-    const ratings = {
-      taste_rating: input.taste_rating!,
-      price_rating: input.price_rating!,
-      environment_rating: input.environment_rating!,
-      cleanliness_rating: input.cleanliness_rating!,
-      service_rating: input.service_rating!,
-    };
-    db.reviews.push({
-      id: crypto.randomUUID(),
-      tea_stall_id: stallId,
-      ...ratings,
-      overall_rating: calculateReviewOverall(ratings),
-      review_text: input.review_text ?? null,
-      created_at: now,
-    });
+  if (initialReview) {
+    db.reviews.push(initialReview);
   }
 
-  if (photo) {
-    const ext =
-      photo.mimeType === "image/png"
-        ? "png"
-        : photo.mimeType === "image/webp"
-          ? "webp"
-          : "jpg";
-    const imageUrl = await saveLocalUpload(`${stallId}-${crypto.randomUUID()}.${ext}`, photo.buffer);
+  if (photoUrl) {
     db.photos.push({
       id: crypto.randomUUID(),
       tea_stall_id: stallId,
-      image_url: imageUrl,
+      image_url: photoUrl,
       created_at: now,
     });
   }
@@ -601,7 +740,7 @@ export async function createReviewForStall(
     };
   }
 
-  const db = await readLocalStore();
+  const { db, d1 } = await readActiveStore();
   const stall = db.tea_stalls.find((s) => s.id === stallId && s.status === "approved");
   if (!stall) {
     throw new Error("Tea stall not found or not yet approved.");
@@ -619,6 +758,28 @@ export async function createReviewForStall(
     review_text: input.review_text,
     created_at: new Date().toISOString(),
   };
+
+  if (d1) {
+    await d1
+      .prepare(
+        `INSERT INTO reviews (id, tea_stall_id, taste_rating, price_rating, environment_rating, cleanliness_rating, service_rating, overall_rating, review_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        review.id,
+        review.tea_stall_id,
+        review.taste_rating,
+        review.price_rating,
+        review.environment_rating,
+        review.cleanliness_rating,
+        review.service_rating,
+        review.overall_rating,
+        review.review_text,
+        review.created_at
+      )
+      .run();
+    return review;
+  }
 
   db.reviews.push(review);
   await writeLocalStore(db);
@@ -655,18 +816,31 @@ export async function createReportForStall(
     return { id: data.id };
   }
 
-  const db = await readLocalStore();
+  const { db, d1 } = await readActiveStore();
   const stall = db.tea_stalls.find((s) => s.id === stallId);
   if (!stall) throw new Error("Tea stall not found.");
 
   const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  if (d1) {
+    await d1
+      .prepare(
+        `INSERT INTO reports (id, tea_stall_id, report_reason, description, status, created_at)
+         VALUES (?, ?, ?, ?, 'open', ?)`
+      )
+      .bind(id, stallId, reason, description, now)
+      .run();
+    return { id };
+  }
+
   db.reports.push({
     id,
     tea_stall_id: stallId,
     report_reason: reason,
     description,
     status: "open",
-    created_at: new Date().toISOString(),
+    created_at: now,
   });
   await writeLocalStore(db);
   return { id };
@@ -695,7 +869,7 @@ export async function listModerationItems() {
     };
   }
 
-  const db = await readLocalStore();
+  const { db } = await readActiveStore();
   return {
     pending_stalls: db.tea_stalls.filter((s) => s.status === "pending"),
     open_reports: db.reports.filter((r) => r.status === "open"),
@@ -723,11 +897,27 @@ export async function moderateStallStatus(
     return true;
   }
 
-  const db = await readLocalStore();
+  const { db, d1 } = await readActiveStore();
   const stall = db.tea_stalls.find((s) => s.id === stallId);
   if (!stall) return false;
+  const now = new Date().toISOString();
+
+  if (d1) {
+    await d1
+      .prepare(`UPDATE tea_stalls SET status = ?, updated_at = ? WHERE id = ?`)
+      .bind(status, now, stallId)
+      .run();
+    if (status === "approved" || status === "rejected") {
+      await d1
+        .prepare(`UPDATE contributions SET submission_status = ? WHERE tea_stall_id = ?`)
+        .bind(status, stallId)
+        .run();
+    }
+    return true;
+  }
+
   stall.status = status;
-  stall.updated_at = new Date().toISOString();
+  stall.updated_at = now;
   const contrib = db.contributions.find((c) => c.tea_stall_id === stallId);
   if (contrib && (status === "approved" || status === "rejected")) {
     contrib.submission_status = status;
@@ -749,9 +939,18 @@ export async function resolveReportStatus(
     return !error;
   }
 
-  const db = await readLocalStore();
+  const { db, d1 } = await readActiveStore();
   const report = db.reports.find((r) => r.id === reportId);
   if (!report) return false;
+
+  if (d1) {
+    await d1
+      .prepare(`UPDATE reports SET status = ? WHERE id = ?`)
+      .bind(status, reportId)
+      .run();
+    return true;
+  }
+
   report.status = status;
   await writeLocalStore(db);
   return true;

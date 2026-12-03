@@ -11,6 +11,13 @@
   "images": {
     "binding": "IMAGES"
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cholen-cha-khai-db",
+      "database_id": "2c7071aa-2ec7-4f19-832f-a1f00f1cb603"
+    }
+  ],
   "services": [
     {
       "binding": "WORKER_SELF_REFERENCE",

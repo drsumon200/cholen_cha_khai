@@ -14,14 +14,12 @@ import {
   Search,
   SlidersHorizontal,
 } from "lucide-react";
-import { ConfigNoticeBanner } from "@/components/ConfigNoticeBanner";
 import { InteractiveTeaMap } from "@/components/InteractiveTeaMap";
 import { LocationPermissionModal } from "@/components/LocationPermissionModal";
 import { TeaStallCard, TeaStallCardSkeleton } from "@/components/TeaStallCard";
 import { useToast } from "@/components/ToastProvider";
 import { useLanguage } from "@/context/LanguageContext";
 import { BANGLADESH_DISTRICTS, findDistrict } from "@/lib/bangladesh-locations";
-import { hasGoogleMapsApiKey } from "@/lib/google-maps";
 import { TEA_TYPES } from "@/lib/tea-types";
 import { SortOption, TeaStall, TeaType } from "@/types/tea-stall";
 
@@ -132,8 +130,6 @@ function ExploreContent() {
       }
     }
   };
-
-  const missingMapsKey = !hasGoogleMapsApiKey();
 
   const districtOptions = useMemo(() => BANGLADESH_DISTRICTS, []);
 
@@ -280,12 +276,6 @@ function ExploreContent() {
               {t.common.retry}
             </button>
           </div>
-        </div>
-      )}
-
-      {missingMapsKey && (
-        <div className="mx-auto w-full max-w-7xl px-4 pt-2 sm:px-6">
-          <ConfigNoticeBanner missingGoogleMaps />
         </div>
       )}
 

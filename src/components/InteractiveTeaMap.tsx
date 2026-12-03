@@ -12,13 +12,10 @@ import {
   Navigation,
   Star,
   X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
+import { LeafletTeaMap } from "@/components/LeafletTeaMap";
 import { useLanguage } from "@/context/LanguageContext";
-import { BANGLADESH_DISTRICTS } from "@/lib/bangladesh-locations";
 import {
-  BANGLADESH_BOUNDS,
   BANGLADESH_CENTER,
   buildGoogleMapsDirectionsUrl,
   formatDistance,
@@ -37,6 +34,7 @@ interface RouteEstimate {
   distanceText: string;
   durationText: string;
   mode: "walking" | "driving";
+  coords?: [number, number][];
 }
 
 interface InteractiveTeaMapProps {
@@ -73,8 +71,8 @@ export function InteractiveTeaMap({
   const directionsRendererRef = useRef<google.maps.DirectionsRenderer | null>(null);
   const directionsServiceRef = useRef<google.maps.DirectionsService | null>(null);
 
-  const [mapEngine, setMapEngine] = useState<"loading" | "google" | "fallback">(
-    hasGoogleMapsApiKey() ? "loading" : "fallback"
+  const [mapEngine, setMapEngine] = useState<"loading" | "google" | "osm">(
+    hasGoogleMapsApiKey() ? "loading" : "osm"
   );
   const [travelMode, setTravelMode] = useState<"walking" | "driving">("walking");
   const [routeState, setRouteState] = useState<{
@@ -89,10 +87,7 @@ export function InteractiveTeaMap({
   const routeUnavailable =
     selectedStall && routeState?.stallId === selectedStall.id ? routeState.unavailable : false;
 
-  // Fallback map pan/zoom state when Google Maps key isn't configured
-  const [fallbackZoom, setFallbackZoom] = useState(1);
-
-  // Initialize Google Maps when API key is available
+  // Initialize Google Maps only when API key is configured
   useEffect(() => {
     let cancelled = false;
     if (!hasGoogleMapsApiKey()) {
@@ -102,7 +97,7 @@ export function InteractiveTeaMap({
     loadGoogleMapsLibraries().then((libs) => {
       if (cancelled) return;
       if (!libs || !mapContainerRef.current) {
-        setMapEngine("fallback");
+        setMapEngine("osm");
         return;
       }
 
@@ -142,7 +137,6 @@ export function InteractiveTeaMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Center map when focusCenter or userLocation updates
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || mapEngine !== "google") return;
@@ -156,7 +150,6 @@ export function InteractiveTeaMap({
     }
   }, [focusCenter, userLocation, mapEngine]);
 
-  // Render user location marker on Google Map
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || mapEngine !== "google" || typeof google === "undefined") return;
@@ -184,7 +177,6 @@ export function InteractiveTeaMap({
     }
   }, [userLocation, mapEngine, lang]);
 
-  // Render & cluster tea stall markers on Google Map
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || mapEngine !== "google" || typeof google === "undefined") return;
@@ -222,7 +214,6 @@ export function InteractiveTeaMap({
     });
   }, [stalls, selectedStall, mapEngine, onSelectStall]);
 
-  // Clear rendered route polyline when selected stall changes
   useEffect(() => {
     if (directionsRendererRef.current) {
       directionsRendererRef.current.setDirections({
@@ -241,59 +232,91 @@ export function InteractiveTeaMap({
       return;
     }
 
-    if (mapEngine !== "google" || !directionsServiceRef.current || !directionsRendererRef.current) {
-      setRouteState({ stallId: selectedStall.id, estimate: null, unavailable: true });
-      return;
-    }
-
     setRouteLoading(true);
     setRouteState({ stallId: selectedStall.id, estimate: null, unavailable: false });
 
-    try {
-      const result = await directionsServiceRef.current.route({
-        origin: userLocation,
-        destination: { lat: selectedStall.latitude, lng: selectedStall.longitude },
-        travelMode:
-          mode === "walking"
-            ? google.maps.TravelMode.WALKING
-            : google.maps.TravelMode.DRIVING,
-      });
-
-      directionsRendererRef.current.setDirections(result);
-      const leg = result.routes[0]?.legs[0];
-      if (leg?.distance?.text && leg?.duration?.text) {
-        setRouteState({
-          stallId: selectedStall.id,
-          estimate: {
-            distanceText: leg.distance.text,
-            durationText: leg.duration.text,
-            mode,
-          },
-          unavailable: false,
+    // Google Maps Directions when Google Maps engine is active
+    if (mapEngine === "google" && directionsServiceRef.current && directionsRendererRef.current) {
+      try {
+        const result = await directionsServiceRef.current.route({
+          origin: userLocation,
+          destination: { lat: selectedStall.latitude, lng: selectedStall.longitude },
+          travelMode:
+            mode === "walking"
+              ? google.maps.TravelMode.WALKING
+              : google.maps.TravelMode.DRIVING,
         });
-      } else {
+
+        directionsRendererRef.current.setDirections(result);
+        const leg = result.routes[0]?.legs[0];
+        if (leg?.distance?.text && leg?.duration?.text) {
+          setRouteState({
+            stallId: selectedStall.id,
+            estimate: {
+              distanceText: leg.distance.text,
+              durationText: leg.duration.text,
+              mode,
+            },
+            unavailable: false,
+          });
+        } else {
+          setRouteState({ stallId: selectedStall.id, estimate: null, unavailable: true });
+        }
+      } catch {
         setRouteState({ stallId: selectedStall.id, estimate: null, unavailable: true });
+      } finally {
+        setRouteLoading(false);
       }
+      return;
+    }
+
+    // Free OpenStreetMap OSRM routing fallback
+    try {
+      const profile = mode === "walking" ? "foot" : "driving";
+      const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${userLocation.lng},${userLocation.lat};${selectedStall.longitude},${selectedStall.latitude}?overview=full&geometries=geojson`;
+      const res = await fetch(osrmUrl);
+      if (!res.ok) throw new Error("OSRM failed");
+      const data = (await res.json()) as {
+        routes?: {
+          distance: number;
+          duration: number;
+          geometry?: { coordinates?: [number, number][] };
+        }[];
+      };
+      const route = data.routes?.[0];
+      if (!route) throw new Error("No route");
+
+      const km = route.distance / 1000;
+      const distText =
+        route.distance < 1000
+          ? lang === "bn"
+            ? `${Math.round(route.distance)} মিটার`
+            : `${Math.round(route.distance)} m`
+          : lang === "bn"
+            ? `${km.toFixed(1)} কিমি`
+            : `${km.toFixed(1)} km`;
+
+      const mins = Math.max(1, Math.round(route.duration / 60));
+      const durText = lang === "bn" ? `${mins} মিনিট` : `${mins} min`;
+      const coords = (route.geometry?.coordinates ?? []).map(
+        ([lng, lat]) => [lat, lng] as [number, number]
+      );
+
+      setRouteState({
+        stallId: selectedStall.id,
+        estimate: {
+          distanceText: distText,
+          durationText: durText,
+          mode,
+          coords,
+        },
+        unavailable: false,
+      });
     } catch {
       setRouteState({ stallId: selectedStall.id, estimate: null, unavailable: true });
     } finally {
       setRouteLoading(false);
     }
-  };
-
-  // Helper to project lat/lng onto fallback Bangladesh SVG canvas (0..1000 x 0..1200)
-  const projectToSvg = (lat: number, lng: number) => {
-    const x =
-      ((lng - BANGLADESH_BOUNDS.minLng) /
-        (BANGLADESH_BOUNDS.maxLng - BANGLADESH_BOUNDS.minLng)) *
-        820 +
-      90;
-    const y =
-      ((BANGLADESH_BOUNDS.maxLat - lat) /
-        (BANGLADESH_BOUNDS.maxLat - BANGLADESH_BOUNDS.minLat)) *
-        1020 +
-      90;
-    return { x, y };
   };
 
   const selectedDistanceMeters = useMemo(() => {
@@ -310,23 +333,6 @@ export function InteractiveTeaMap({
     return undefined;
   }, [selectedStall, userLocation]);
 
-  const divisionHubs = useMemo(
-    () =>
-      BANGLADESH_DISTRICTS.filter((d) =>
-        [
-          "Dhaka",
-          "Sylhet",
-          "Chattogram",
-          "Rajshahi",
-          "Khulna",
-          "Barishal",
-          "Rangpur",
-          "Mymensingh",
-        ].includes(d.nameEn)
-      ),
-    []
-  );
-
   return (
     <div
       className={`relative w-full overflow-hidden rounded-2xl border border-[#e2dac9] bg-[#eef2ec] ${heightClass}`}
@@ -337,141 +343,19 @@ export function InteractiveTeaMap({
         className={`h-full w-full ${mapEngine === "google" ? "block" : "hidden"}`}
       />
 
-      {/* Graceful Interactive Bangladesh Fallback Map when API key is missing/unavailable */}
+      {/* Free Interactive OpenStreetMap (Leaflet) when Google Maps key is omitted */}
       {mapEngine !== "google" && (
-        <div className="relative h-full w-full overflow-hidden bg-[#eae6da]">
-          <div
-            className="h-full w-full transition-transform duration-300"
-            style={{ transform: `scale(${fallbackZoom})`, transformOrigin: "center center" }}
-          >
-            <svg
-              viewBox="0 0 1000 1200"
-              className="h-full w-full select-none"
-              role="img"
-              aria-label={t.hero.mapPreviewTitle}
-            >
-              <defs>
-                <pattern id="bdGrid" width="60" height="60" patternUnits="userSpaceOnUse">
-                  <path
-                    d="M 60 0 L 0 0 0 60"
-                    fill="none"
-                    stroke="#d8d1c1"
-                    strokeWidth="1"
-                  />
-                </pattern>
-              </defs>
-              <rect width="1000" height="1200" fill="#efeae0" />
-              <rect width="1000" height="1200" fill="url(#bdGrid)" />
-
-              {/* Stylized Bangladesh silhouette for geographic context */}
-              <path
-                d="M205 110 L265 95 L325 140 L390 155 L460 190 L535 205 L635 215 L735 265 L780 315 L745 360 L720 420 L690 465 L710 530 L745 595 L795 660 L820 755 L855 835 L835 940 L790 1015 L760 1090 L725 1035 L685 955 L645 875 L615 805 L560 855 L505 895 L440 890 L380 865 L320 845 L265 815 L235 735 L215 645 L180 565 L145 485 L130 410 L175 340 L195 250 Z"
-                fill="#f8f5ec"
-                stroke="#b7c6ba"
-                strokeWidth="4"
-                strokeLinejoin="round"
-              />
-
-              {/* Major rivers subtle visual accent */}
-              <path
-                d="M360 165 Q410 340 445 470 T530 740"
-                fill="none"
-                stroke="#cde0dc"
-                strokeWidth="7"
-                strokeLinecap="round"
-              />
-              <path
-                d="M170 430 Q330 490 475 560 T645 785"
-                fill="none"
-                stroke="#cde0dc"
-                strokeWidth="6"
-                strokeLinecap="round"
-              />
-
-              {/* Division labels */}
-              {divisionHubs.map((hub) => {
-                const { x, y } = projectToSvg(hub.lat, hub.lng);
-                return (
-                  <g key={hub.nameEn} transform={`translate(${x}, ${y})`}>
-                    <circle r="4" fill="#8fa798" />
-                    <text
-                      x="9"
-                      y="4"
-                      fontSize="16"
-                      fontWeight="600"
-                      fill="#56645b"
-                    >
-                      {lang === "bn" ? hub.nameBn : hub.nameEn}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {/* User location dot */}
-              {userLocation && (() => {
-                const { x, y } = projectToSvg(userLocation.lat, userLocation.lng);
-                return (
-                  <g transform={`translate(${x}, ${y})`}>
-                    <circle r="18" fill="#2563eb" fillOpacity="0.2" />
-                    <circle r="8" fill="#2563eb" stroke="#ffffff" strokeWidth="3" />
-                  </g>
-                );
-              })()}
-
-              {/* Tea stall markers */}
-              {stalls.map((stall) => {
-                const { x, y } = projectToSvg(stall.latitude, stall.longitude);
-                const isSelected = selectedStall?.id === stall.id;
-                return (
-                  <g
-                    key={stall.id}
-                    transform={`translate(${x}, ${y})`}
-                    className="cursor-pointer"
-                    onClick={() => onSelectStall(stall)}
-                  >
-                    <circle
-                      r={isSelected ? 18 : 14}
-                      fill={isSelected ? "#b8543b" : "#1a3a2a"}
-                      stroke="#ffffff"
-                      strokeWidth="3"
-                    />
-                    <text
-                      y="4"
-                      textAnchor="middle"
-                      fontSize="11"
-                      fontWeight="700"
-                      fill="#faf7f0"
-                    >
-                      {stall.avg_rating > 0 ? stall.avg_rating.toFixed(1) : "চা"}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
-
-          {/* Fallback zoom controls */}
-          <div className="absolute right-3 top-3 flex flex-col gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFallbackZoom((z) => Math.min(2.4, Number((z + 0.3).toFixed(1))))}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#e2dac9] bg-white/95 text-[#1b241e] shadow-sm hover:bg-[#f2ece0]"
-              aria-label="Zoom in"
-            >
-              <ZoomIn className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setFallbackZoom((z) => Math.max(0.9, Number((z - 0.3).toFixed(1))))}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#e2dac9] bg-white/95 text-[#1b241e] shadow-sm hover:bg-[#f2ece0]"
-              aria-label="Zoom out"
-            >
-              <ZoomOut className="h-4 w-4" />
-            </button>
-          </div>
-
+        <div className="relative h-full w-full">
+          <LeafletTeaMap
+            stalls={stalls}
+            selectedStall={selectedStall}
+            onSelectStall={(stall) => onSelectStall(stall)}
+            userLocation={userLocation}
+            focusCenter={focusCenter}
+            routeCoords={routeEstimate?.coords ?? null}
+          />
           {stalls.length === 0 && !interactivePreviewMode && (
-            <div className="pointer-events-none absolute inset-x-0 top-4 flex justify-center px-4">
+            <div className="pointer-events-none absolute inset-x-0 top-3 z-[400] flex justify-center px-4">
               <div className="rounded-full border border-[#e2dac9] bg-white/95 px-4 py-1.5 text-xs font-medium text-[#56645b] shadow-sm">
                 {lang === "bn"
                   ? "বাংলাদেশের চায়ের মানচিত্র প্রস্তুত — নতুন দোকান যোগ করুন!"
@@ -488,7 +372,7 @@ export function InteractiveTeaMap({
           type="button"
           onClick={onRequestLocateMe}
           disabled={locating}
-          className="absolute bottom-4 right-3 z-10 inline-flex items-center gap-1.5 rounded-xl border border-[#e2dac9] bg-white/95 px-3.5 py-2.5 text-xs font-semibold text-[#1a3a2a] shadow-md transition-colors hover:bg-[#e6ede8] disabled:opacity-60"
+          className="absolute bottom-4 right-3 z-[410] inline-flex items-center gap-1.5 rounded-xl border border-[#e2dac9] bg-white/95 px-3.5 py-2.5 text-xs font-semibold text-[#1a3a2a] shadow-md transition-colors hover:bg-[#e6ede8] disabled:opacity-60"
         >
           <LocateFixed className={`h-4 w-4 ${locating ? "animate-spin" : ""}`} />
           <span>{locating ? t.explore.locating : t.explore.locateMe}</span>
@@ -497,7 +381,7 @@ export function InteractiveTeaMap({
 
       {/* Selected Tea Stall Preview Card Overlay */}
       {selectedStall && !hideOverlayCard && (
-        <div className="absolute bottom-3 left-3 right-3 z-20 sm:right-auto sm:w-96">
+        <div className="absolute bottom-3 left-3 right-3 z-[420] sm:right-auto sm:w-96">
           <div className="rounded-2xl border border-[#e2dac9] bg-[#faf7f0]/98 p-4 shadow-xl backdrop-blur-sm">
             <button
               type="button"
@@ -560,7 +444,6 @@ export function InteractiveTeaMap({
               </p>
             )}
 
-            {/* Route Estimation Panel (only real Google Maps Directions output) */}
             {routeEstimate && (
               <div className="mt-3 rounded-xl border border-[#2f6347]/25 bg-[#e6ede8] px-3 py-2 text-xs text-[#1a3a2a]">
                 <div className="flex items-center justify-between font-semibold">
@@ -573,7 +456,11 @@ export function InteractiveTeaMap({
                   <span>{routeEstimate.durationText}</span>
                 </div>
                 <p className="mt-0.5 text-[10px] text-[#56645b]">
-                  {t.explore.routeNote}
+                  {mapEngine === "google"
+                    ? t.explore.routeNote
+                    : lang === "bn"
+                      ? "OpenStreetMap রুট হিসাব"
+                      : "OpenStreetMap route estimate"}
                 </p>
               </div>
             )}
@@ -584,7 +471,6 @@ export function InteractiveTeaMap({
               </p>
             )}
 
-            {/* Action Buttons */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Link
                 href={`/stall/${selectedStall.id}`}

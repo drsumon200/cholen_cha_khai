@@ -82,7 +82,7 @@ export interface PlatformStats {
   total_contributions: number;
   districts_covered: number;
   total_ratings: number;
-  backend_mode: "supabase" | "local_dev";
+  backend_mode: "supabase" | "cloudflare_d1" | "local_dev";
 }
 
 export type SortOption =
