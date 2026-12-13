@@ -80,7 +80,11 @@ function ExploreContent() {
       const res = await fetch(`/api/stalls?${params.toString()}`);
       if (!res.ok) throw new Error("Failed");
       const data = (await res.json()) as { stalls: TeaStall[] };
-      setStalls(data.stalls ?? []);
+      const nextStalls = data.stalls ?? [];
+      setStalls(nextStalls);
+      setSelectedStall((prev) =>
+        prev && nextStalls.some((s) => s.id === prev.id) ? prev : null
+      );
     } catch {
       showToast(t.common.error, "error");
     } finally {

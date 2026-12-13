@@ -70,6 +70,7 @@ export function InteractiveTeaMap({
   const userMarkerRef = useRef<google.maps.Marker | null>(null);
   const directionsRendererRef = useRef<google.maps.DirectionsRenderer | null>(null);
   const directionsServiceRef = useRef<google.maps.DirectionsService | null>(null);
+  const prevStallsKeyRef = useRef<string>("");
 
   const [mapEngine, setMapEngine] = useState<"loading" | "google" | "osm">(
     hasGoogleMapsApiKey() ? "loading" : "osm"
@@ -189,12 +190,16 @@ export function InteractiveTeaMap({
 
     const nextMarkers = stalls.map((stall) => {
       const isSelected = selectedStall?.id === stall.id;
+      const pinRating =
+        stall.review_count > 0 ? stall.avg_rating : (stall.google_maps?.rating ?? 0);
+      const pinCount =
+        stall.review_count > 0 ? stall.review_count : (stall.google_maps?.review_count ?? 0);
       const marker = new google.maps.Marker({
         position: { lat: stall.latitude, lng: stall.longitude },
         title: stall.name,
         zIndex: isSelected ? 500 : 100,
         icon: {
-          url: buildTeaStallMarkerSvg(stall.avg_rating, stall.review_count, isSelected),
+          url: buildTeaStallMarkerSvg(pinRating, pinCount, isSelected),
           scaledSize: new google.maps.Size(isSelected ? 44 : 38, isSelected ? 50 : 44),
         },
       });
@@ -212,7 +217,20 @@ export function InteractiveTeaMap({
       map,
       markers: nextMarkers,
     });
-  }, [stalls, selectedStall, mapEngine, onSelectStall]);
+
+    const stallsKey = stalls.map((s) => s.id).join(",");
+    if (stallsKey !== prevStallsKeyRef.current && !interactivePreviewMode) {
+      prevStallsKeyRef.current = stallsKey;
+      if (stalls.length === 1) {
+        map.setCenter({ lat: stalls[0]!.latitude, lng: stalls[0]!.longitude });
+        map.setZoom(15);
+      } else if (stalls.length > 1) {
+        const bounds = new google.maps.LatLngBounds();
+        stalls.forEach((s) => bounds.extend({ lat: s.latitude, lng: s.longitude }));
+        map.fitBounds(bounds, 48);
+      }
+    }
+  }, [stalls, selectedStall, mapEngine, interactivePreviewMode, onSelectStall]);
 
   useEffect(() => {
     if (directionsRendererRef.current) {

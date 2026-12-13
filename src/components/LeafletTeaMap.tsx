@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type L from "leaflet";
 import { BANGLADESH_CENTER, isWithinBangladesh } from "@/lib/geo";
 import { buildTeaStallMarkerSvg } from "@/lib/google-maps";
@@ -38,6 +38,8 @@ export function LeafletTeaMap({
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.Polyline | null>(null);
   const pickerMarkerRef = useRef<L.Marker | null>(null);
+  const prevStallsKeyRef = useRef<string>("");
+  const [mapReady, setMapReady] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -88,6 +90,7 @@ export function LeafletTeaMap({
       }
 
       mapRef.current = map;
+      setMapReady(true);
     });
 
     return () => {
@@ -118,7 +121,7 @@ export function LeafletTeaMap({
     const map = mapRef.current;
     const leaflet = leafletRef.current;
     const layer = markersLayerRef.current;
-    if (!map || !leaflet || !layer || pickerMode) return;
+    if (!map || !leaflet || !layer || !mapReady || pickerMode) return;
 
     layer.clearLayers();
 
@@ -136,11 +139,11 @@ export function LeafletTeaMap({
 
     for (const stall of stalls) {
       const isSelected = selectedStall?.id === stall.id;
-      const iconUrl = buildTeaStallMarkerSvg(
-        stall.avg_rating,
-        stall.review_count,
-        isSelected
-      );
+      const pinRating =
+        stall.review_count > 0 ? stall.avg_rating : (stall.google_maps?.rating ?? 0);
+      const pinCount =
+        stall.review_count > 0 ? stall.review_count : (stall.google_maps?.review_count ?? 0);
+      const iconUrl = buildTeaStallMarkerSvg(pinRating, pinCount, isSelected);
       const width = isSelected ? 44 : 38;
       const height = isSelected ? 50 : 44;
 
@@ -165,7 +168,20 @@ export function LeafletTeaMap({
 
       marker.addTo(layer);
     }
-  }, [stalls, selectedStall, userLocation, pickerMode, onSelectStall]);
+
+    const stallsKey = stalls.map((s) => s.id).join(",");
+    if (stallsKey !== prevStallsKeyRef.current) {
+      prevStallsKeyRef.current = stallsKey;
+      if (stalls.length === 1) {
+        map.setView([stalls[0]!.latitude, stalls[0]!.longitude], 15, { animate: true });
+      } else if (stalls.length > 1) {
+        const bounds = leaflet.latLngBounds(
+          stalls.map((s) => [s.latitude, s.longitude] as [number, number])
+        );
+        map.fitBounds(bounds, { padding: [48, 48], maxZoom: 15, animate: true });
+      }
+    }
+  }, [stalls, selectedStall, userLocation, pickerMode, mapReady, onSelectStall]);
 
   // Render OSRM route polyline
   useEffect(() => {
