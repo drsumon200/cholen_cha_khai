@@ -179,6 +179,8 @@ export function LeafletTeaMap({
           stalls.map((s) => [s.latitude, s.longitude] as [number, number])
         );
         map.fitBounds(bounds, { padding: [48, 48], maxZoom: 15, animate: true });
+      } else if (userLocation) {
+        map.setView([userLocation.lat, userLocation.lng], 14, { animate: true });
       }
     }
   }, [stalls, selectedStall, userLocation, pickerMode, mapReady, onSelectStall]);

@@ -230,6 +230,7 @@ function ExploreContent() {
               >
                 <option value="">{lang === "bn" ? "যেকোনো দূরত্ব" : "Any distance"}</option>
                 <option value="2000">{lang === "bn" ? "২ কিমি মধ্যে" : "Within 2 km"}</option>
+                <option value="4000">{lang === "bn" ? "৪ কিমি মধ্যে" : "Within 4 km"}</option>
                 <option value="5000">{lang === "bn" ? "৫ কিমি মধ্যে" : "Within 5 km"}</option>
                 <option value="10000">{lang === "bn" ? "১০ কিমি মধ্যে" : "Within 10 km"}</option>
                 <option value="25000">{lang === "bn" ? "২৫ কিমি মধ্যে" : "Within 25 km"}</option>

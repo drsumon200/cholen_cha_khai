@@ -206,7 +206,7 @@ function applyStallFiltersAndSort(
   if (source === "public") {
     result = result.filter((s) => s.source === "community" || s.review_count > 0);
   } else if (source === "google_maps") {
-    result = result.filter((s) => s.google_maps != null);
+    result = result.filter((s) => s.google_maps != null || s.source === "directory");
   }
 
   if (filters.radiusMeters && filters.lat != null && filters.lng != null) {

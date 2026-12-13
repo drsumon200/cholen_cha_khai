@@ -146,5 +146,21 @@ describe("Stalls service end-to-end lifecycle", () => {
     expect(sylhetDivStalls.length).toBeGreaterThanOrEqual(48);
     const sylhetDistricts = new Set(["সিলেট", "মৌলভীবাজার", "হবিগঞ্জ", "সুনামগঞ্জ"]);
     expect(sylhetDivStalls.every((s) => sylhetDistricts.has(s.district))).toBe(true);
+
+    const mymensinghGm = await listStalls({
+      district: "ময়মনসিংহ",
+      source: "google_maps",
+      limit: 50,
+    });
+    expect(mymensinghGm.length).toBeGreaterThanOrEqual(12);
+
+    const within2km = await listStalls({
+      lat: 24.7564,
+      lng: 90.4065,
+      radiusMeters: 2000,
+      limit: 50,
+    });
+    expect(within2km.length).toBeGreaterThan(0);
+    expect(within2km.every((s) => (s.distance_meters ?? 99999) <= 2000)).toBe(true);
   });
 });
