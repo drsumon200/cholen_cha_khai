@@ -19,9 +19,13 @@ import { LocationPermissionModal } from "@/components/LocationPermissionModal";
 import { TeaStallCard, TeaStallCardSkeleton } from "@/components/TeaStallCard";
 import { useToast } from "@/components/ToastProvider";
 import { useLanguage } from "@/context/LanguageContext";
-import { BANGLADESH_DISTRICTS, findDistrict } from "@/lib/bangladesh-locations";
+import {
+  BANGLADESH_DIVISIONS,
+  findDistrict,
+  getDistrictsByDivision,
+} from "@/lib/bangladesh-locations";
 import { TEA_TYPES } from "@/lib/tea-types";
-import { SortOption, TeaStall, TeaType } from "@/types/tea-stall";
+import { SortOption, SourceFilter, TeaStall, TeaType } from "@/types/tea-stall";
 
 function ExploreContent() {
   const { lang, t } = useLanguage();
@@ -44,10 +48,12 @@ function ExploreContent() {
   const [permissionDenied, setPermissionDenied] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedDivision, setSelectedDivision] = useState("");
   const [selectedDistrict, setSelectedDistrict] = useState("");
   const [selectedTeaType, setSelectedTeaType] = useState<TeaType | "">("");
   const [radiusMeters, setRadiusMeters] = useState<string>("");
   const [sortBy, setSortBy] = useState<SortOption>("highest_rated");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
 
   // Mobile layout states: Map/List toggle + expandable bottom sheet
   const [mobileView, setMobileView] = useState<"map" | "list">("map");
@@ -64,8 +70,10 @@ function ExploreContent() {
         if (radiusMeters) params.set("radius", radiusMeters);
       }
       if (searchQuery.trim()) params.set("q", searchQuery.trim());
+      if (selectedDivision) params.set("division", selectedDivision);
       if (selectedDistrict) params.set("district", selectedDistrict);
       if (selectedTeaType) params.set("teaType", selectedTeaType);
+      if (sourceFilter !== "all") params.set("source", sourceFilter);
       params.set("sort", userLocation && sortBy === "highest_rated" ? "nearest" : sortBy);
       params.set("limit", "60");
 
@@ -78,7 +86,7 @@ function ExploreContent() {
     } finally {
       setLoading(false);
     }
-  }, [userLocation, radiusMeters, searchQuery, selectedDistrict, selectedTeaType, sortBy, showToast, t.common.error]);
+  }, [userLocation, radiusMeters, searchQuery, selectedDivision, selectedDistrict, selectedTeaType, sortBy, sourceFilter, showToast, t.common.error]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -131,7 +139,10 @@ function ExploreContent() {
     }
   };
 
-  const districtOptions = useMemo(() => BANGLADESH_DISTRICTS, []);
+  const districtOptions = useMemo(
+    () => getDistrictsByDivision(selectedDivision),
+    [selectedDivision]
+  );
 
   return (
     <div className="flex flex-col bg-[#faf7f0] lg:h-[calc(100vh-65px)]">
@@ -150,6 +161,30 @@ function ExploreContent() {
                 className="w-full rounded-xl border border-[#e2dac9] bg-[#faf7f0] py-2 pl-9 pr-3 text-sm text-[#1b241e] focus:border-[#1a3a2a] focus:bg-white focus:outline-none"
               />
             </div>
+
+            {/* Division Select */}
+            <select
+              value={selectedDivision}
+              onChange={(e) => {
+                const nextDiv = e.target.value;
+                setSelectedDivision(nextDiv);
+                if (selectedDistrict) {
+                  const allowed = getDistrictsByDivision(nextDiv);
+                  if (!allowed.some((d) => d.nameBn === selectedDistrict)) {
+                    setSelectedDistrict("");
+                  }
+                }
+              }}
+              aria-label={lang === "bn" ? "বিভাগ" : "Division"}
+              className="rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-3 py-2 text-xs font-medium text-[#1b241e] focus:border-[#1a3a2a] focus:outline-none"
+            >
+              <option value="">{lang === "bn" ? "সকল বিভাগ" : "All Divisions"}</option>
+              {BANGLADESH_DIVISIONS.map((div) => (
+                <option key={div.nameEn} value={div.nameBn}>
+                  {lang === "bn" ? div.nameBn : div.nameEn}
+                </option>
+              ))}
+            </select>
 
             {/* District Select */}
             <select
@@ -196,6 +231,22 @@ function ExploreContent() {
                 <option value="25000">{lang === "bn" ? "২৫ কিমি মধ্যে" : "Within 25 km"}</option>
               </select>
             )}
+
+            {/* Source Subgroup Filter */}
+            <select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
+              aria-label={lang === "bn" ? "রিভিউয়ের উৎস" : "Review Source"}
+              className="rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-3 py-2 text-xs font-semibold text-[#1a3a2a] focus:border-[#1a3a2a] focus:outline-none"
+            >
+              <option value="all">{lang === "bn" ? "সব দোকান" : "All Stalls"}</option>
+              <option value="public">
+                {lang === "bn" ? "পাবলিক রিভিউ অনুযায়ী" : "According to Public"}
+              </option>
+              <option value="google_maps">
+                {lang === "bn" ? "গুগল ম্যাপ রিভিউ অনুযায়ী" : "According to Google Maps"}
+              </option>
+            </select>
 
             {/* Sort Filter */}
             <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-2.5 py-1.5">

@@ -50,6 +50,25 @@ export interface RatingBreakdown {
   service: number;
 }
 
+export type StallSource = "community" | "google_maps" | "directory";
+
+export type SourceFilter = "all" | "public" | "google_maps";
+
+export interface GoogleMapsReviewSnippet {
+  author: string;
+  rating: number;
+  text: string;
+  relative_time?: string;
+}
+
+export interface GoogleMapsMeta {
+  place_id?: string | null;
+  rating: number;
+  review_count: number;
+  maps_url?: string | null;
+  reviews: GoogleMapsReviewSnippet[];
+}
+
 export interface TeaStall {
   id: string;
   name: string;
@@ -71,6 +90,8 @@ export interface TeaStall {
   rating_breakdown: RatingBreakdown;
   photos: TeaStallPhoto[];
   distance_meters?: number;
+  source?: StallSource;
+  google_maps?: GoogleMapsMeta | null;
 }
 
 export interface TeaStallDetail extends TeaStall {

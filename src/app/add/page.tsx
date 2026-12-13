@@ -17,7 +17,12 @@ import { CoordinatePickerMap } from "@/components/CoordinatePickerMap";
 import { StarInput } from "@/components/StarRating";
 import { useToast } from "@/components/ToastProvider";
 import { useLanguage } from "@/context/LanguageContext";
-import { BANGLADESH_DISTRICTS, findDistrict } from "@/lib/bangladesh-locations";
+import {
+  BANGLADESH_DIVISIONS,
+  findDistrict,
+  getDistrictsByDivision,
+} from "@/lib/bangladesh-locations";
+import { compressImageFile, formatFileSize } from "@/lib/image-compress";
 import { TEA_TYPES } from "@/lib/tea-types";
 import { TeaType } from "@/types/tea-stall";
 
@@ -36,6 +41,7 @@ export default function AddTeaStallPage() {
 
   // Step 1: Basic Info
   const [name, setName] = useState("");
+  const [division, setDivision] = useState("");
   const [district, setDistrict] = useState("");
   const [upazila, setUpazila] = useState("");
   const [address, setAddress] = useState("");
@@ -57,8 +63,15 @@ export default function AddTeaStallPage() {
   const [reviewText, setReviewText] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
+  const [photoSizeNote, setPhotoSizeNote] = useState<string | null>(null);
   // Honeypot field
   const [website, setWebsite] = useState("");
+
+  const filteredDistricts = useMemo(
+    () => getDistrictsByDivision(division),
+    [division]
+  );
 
   const selectedDistrictObj = useMemo(
     () => (district ? findDistrict(district) : undefined),
@@ -71,20 +84,56 @@ export default function AddTeaStallPage() {
     );
   };
 
-  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
+    if (file.size > 15 * 1024 * 1024) {
       showToast(
         lang === "bn"
-          ? "ছবির সাইজ ৫ মেগাবাইটের কম হতে হবে।"
-          : "Photo must be under 5 MB.",
+          ? "ছবির সাইজ ১৫ মেগাবাইটের কম হতে হবে।"
+          : "Photo must be under 15 MB.",
         "error"
       );
       return;
     }
-    setPhotoFile(file);
-    setPhotoPreview(URL.createObjectURL(file));
+
+    setCompressingPhoto(true);
+    try {
+      const result = await compressImageFile(file);
+      if (result.compressedSize > 1024 * 1024) {
+        showToast(
+          lang === "bn"
+            ? "কম্প্রেস করার পরও ছবি ১ মেগাবাইটের বেশি। অনুগ্রহ করে ছোট ছবি দিন।"
+            : "Compressed photo still exceeds 1 MB. Please choose a smaller image.",
+          "error"
+        );
+        return;
+      }
+      setPhotoFile(result.file);
+      setPhotoPreview(URL.createObjectURL(result.file));
+      if (result.compressedSize < result.originalSize) {
+        setPhotoSizeNote(
+          `${formatFileSize(result.originalSize)} → ${formatFileSize(result.compressedSize)}`
+        );
+      } else {
+        setPhotoSizeNote(formatFileSize(result.compressedSize));
+      }
+    } catch {
+      if (file.size > 1024 * 1024) {
+        showToast(
+          lang === "bn"
+            ? "ছবিটি প্রসেস করা যায়নি। অনুগ্রহ করে ১ মেগাবাইটের কম ছবি দিন।"
+            : "Could not compress image. Please choose an image under 1 MB.",
+          "error"
+        );
+        return;
+      }
+      setPhotoFile(file);
+      setPhotoPreview(URL.createObjectURL(file));
+      setPhotoSizeNote(formatFileSize(file.size));
+    } finally {
+      setCompressingPhoto(false);
+    }
   };
 
   const canProceedStep1 =
@@ -319,7 +368,38 @@ export default function AddTeaStallPage() {
                 />
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1.5 block text-sm font-semibold text-[#1b241e]">
+                    {lang === "bn" ? "বিভাগ" : "Division"}
+                  </label>
+                  <select
+                    value={division}
+                    onChange={(e) => {
+                      const nextDiv = e.target.value;
+                      setDivision(nextDiv);
+                      if (district) {
+                        const allowed = getDistrictsByDivision(nextDiv);
+                        if (!allowed.some((d) => d.nameBn === district)) {
+                          setDistrict("");
+                        }
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-4 py-2.5 text-sm text-[#1b241e] focus:border-[#1a3a2a] focus:bg-white focus:outline-none"
+                  >
+                    <option value="">
+                      {lang === "bn" ? "সকল বিভাগ" : "All Divisions"}
+                    </option>
+                    {BANGLADESH_DIVISIONS.map((div) => (
+                      <option key={div.nameEn} value={div.nameBn}>
+                        {lang === "bn"
+                          ? `${div.nameBn} (${div.nameEn})`
+                          : `${div.nameEn} (${div.nameBn})`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="mb-1.5 block text-sm font-semibold text-[#1b241e]">
                     {t.add.district} <span className="text-[#b8543b]">*</span>
@@ -327,11 +407,18 @@ export default function AddTeaStallPage() {
                   <select
                     required
                     value={district}
-                    onChange={(e) => setDistrict(e.target.value)}
+                    onChange={(e) => {
+                      const nextDist = e.target.value;
+                      setDistrict(nextDist);
+                      const found = nextDist ? findDistrict(nextDist) : undefined;
+                      if (found && !division) {
+                        setDivision(found.divisionBn);
+                      }
+                    }}
                     className="w-full rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-4 py-2.5 text-sm text-[#1b241e] focus:border-[#1a3a2a] focus:bg-white focus:outline-none"
                   >
                     <option value="">{t.add.selectDistrict}</option>
-                    {BANGLADESH_DISTRICTS.map((d) => (
+                    {filteredDistricts.map((d) => (
                       <option key={d.nameEn} value={d.nameBn}>
                         {lang === "bn"
                           ? `${d.nameBn} (${d.nameEn})`
@@ -507,11 +594,15 @@ export default function AddTeaStallPage() {
                   <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[#b7c6ba] bg-[#faf7f0] px-4 py-2.5 text-xs font-semibold text-[#1a3a2a] hover:bg-[#e6ede8]">
                     <Camera className="h-4 w-4" />
                     <span>
-                      {photoFile
-                        ? photoFile.name
-                        : lang === "bn"
-                          ? "ছবি নির্বাচন করুন"
-                          : "Choose Photo"}
+                      {compressingPhoto
+                        ? lang === "bn"
+                          ? "ছবি কম্প্রেস হচ্ছে..."
+                          : "Compressing..."
+                        : photoFile
+                          ? photoFile.name
+                          : lang === "bn"
+                            ? "ছবি নির্বাচন করুন"
+                            : "Choose Photo"}
                     </span>
                     <input
                       type="file"
@@ -530,11 +621,18 @@ export default function AddTeaStallPage() {
                     alt="Preview"
                     className="h-28 w-40 rounded-xl border border-[#e2dac9] object-cover"
                   />
+                  {photoSizeNote && (
+                    <p className="mt-1 text-[11px] font-medium text-[#1a3a2a]">
+                      {lang === "bn" ? "সাইজ: " : "Size: "}
+                      {photoSizeNote}
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setPhotoFile(null);
                       setPhotoPreview(null);
+                      setPhotoSizeNote(null);
                     }}
                     className="mt-1 block text-xs font-medium text-red-600 hover:underline"
                   >

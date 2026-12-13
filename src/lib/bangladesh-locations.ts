@@ -745,6 +745,30 @@ export const BANGLADESH_DISTRICTS: BangladeshDistrict[] = [
   },
 ];
 
+export interface BangladeshDivision {
+  nameBn: string;
+  nameEn: string;
+}
+
+export const BANGLADESH_DIVISIONS: BangladeshDivision[] = [
+  { nameBn: "ঢাকা", nameEn: "Dhaka" },
+  { nameBn: "চট্টগ্রাম", nameEn: "Chattogram" },
+  { nameBn: "সিলেট", nameEn: "Sylhet" },
+  { nameBn: "রাজশাহী", nameEn: "Rajshahi" },
+  { nameBn: "খুলনা", nameEn: "Khulna" },
+  { nameBn: "বরিশাল", nameEn: "Barishal" },
+  { nameBn: "রংপুর", nameEn: "Rangpur" },
+  { nameBn: "ময়মনসিংহ", nameEn: "Mymensingh" },
+];
+
+export function getDistrictsByDivision(divisionQuery: string): BangladeshDistrict[] {
+  const q = divisionQuery.trim().toLowerCase();
+  if (!q) return BANGLADESH_DISTRICTS;
+  return BANGLADESH_DISTRICTS.filter(
+    (d) => d.divisionBn.toLowerCase() === q || d.divisionEn.toLowerCase() === q
+  );
+}
+
 export function findDistrict(query: string): BangladeshDistrict | undefined {
   const q = query.trim().toLowerCase();
   return BANGLADESH_DISTRICTS.find(

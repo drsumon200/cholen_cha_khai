@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit, getClientIpFromHeaders, hashClientIdentifier } from "@/lib/rate-limit";
+import {
+  checkReviewSubmissionGuard,
+  CLIENT_COOKIE_NAME,
+  getActorIdentifiers,
+  recordReviewSubmissionEvent,
+} from "@/lib/rate-limit";
 import { createReviewForStall } from "@/lib/stalls-service";
 import { createReviewSchema } from "@/lib/validation";
 
@@ -9,19 +14,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
-    const ipHash = hashClientIdentifier(getClientIpFromHeaders(request.headers));
-    const rate = checkRateLimit({
-      key: `create_review:${ipHash}`,
-      maxRequests: 12,
-      windowMs: 60 * 60 * 1000,
-    });
-
-    if (!rate.allowed) {
-      return NextResponse.json(
-        { error: "Too many reviews submitted recently. Please try again later." },
-        { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
-      );
-    }
+    const cookieToken = request.cookies.get(CLIENT_COOKIE_NAME)?.value ?? null;
+    const actor = getActorIdentifiers(request.headers, cookieToken);
 
     const body = (await request.json()) as unknown;
     const parsed = createReviewSchema.safeParse(body);
@@ -30,6 +24,32 @@ export async function POST(
         { error: "Invalid review input.", issues: parsed.error.flatten() },
         { status: 400 }
       );
+    }
+
+    const guard = await checkReviewSubmissionGuard({
+      stallId: id,
+      actorHashes: actor.actorHashes,
+      reviewText: parsed.data.review_text,
+    });
+
+    if (!guard.allowed) {
+      const res = NextResponse.json(
+        {
+          error: guard.message || "Too many reviews submitted recently. Please try again later.",
+          code: guard.code,
+          retryAfterSeconds: guard.retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(guard.retryAfterSeconds) } }
+      );
+      if (actor.newCookieToken) {
+        res.cookies.set(CLIENT_COOKIE_NAME, actor.newCookieToken, {
+          httpOnly: true,
+          sameSite: "lax",
+          path: "/",
+          maxAge: 60 * 60 * 24 * 365,
+        });
+      }
+      return res;
     }
 
     const review = await createReviewForStall(id, {
@@ -41,7 +61,22 @@ export async function POST(
       review_text: parsed.data.review_text,
     });
 
-    return NextResponse.json({ review }, { status: 201 });
+    await recordReviewSubmissionEvent({
+      stallId: id,
+      actorHashes: actor.actorHashes,
+      reviewText: parsed.data.review_text,
+    });
+
+    const res = NextResponse.json({ review }, { status: 201 });
+    if (actor.newCookieToken) {
+      res.cookies.set(CLIENT_COOKIE_NAME, actor.newCookieToken, {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: 60 * 60 * 24 * 365,
+      });
+    }
+    return res;
   } catch (err) {
     console.error("POST /api/stalls/[id]/reviews error:", err);
     return NextResponse.json(

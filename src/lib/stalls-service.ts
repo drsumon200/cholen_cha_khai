@@ -1,4 +1,14 @@
 import crypto from "crypto";
+import {
+  DISTRICT_DIRECTORY_STALL_MAP,
+  DISTRICT_DIRECTORY_STALLS,
+} from "@/data/bangladesh-district-stalls";
+import {
+  GOOGLE_MAPS_STALL_MAP,
+  GOOGLE_MAPS_STALLS,
+  toHydratedGoogleMapsStall,
+} from "@/data/google-maps-stalls";
+import { getDistrictsByDivision } from "@/lib/bangladesh-locations";
 import { D1DatabaseBinding, getCloudflareD1 } from "@/lib/d1";
 import { haversineDistanceMeters, nameSimilarity } from "@/lib/geo";
 import {
@@ -24,6 +34,7 @@ import {
   PlatformStats,
   ReportReason,
   SortOption,
+  SourceFilter,
   StallStatus,
   TeaStall,
   TeaStallDetail,
@@ -37,11 +48,13 @@ export interface StallQueryFilters {
   lng?: number | null;
   radiusMeters?: number | null;
   search?: string | null;
+  division?: string | null;
   district?: string | null;
   teaType?: TeaType | null;
   maxPrice?: number | null;
   minRating?: number | null;
   sortBy?: SortOption;
+  source?: SourceFilter;
   limit?: number;
   offset?: number;
 }
@@ -159,6 +172,173 @@ function hydrateLocalStall(
   };
 }
 
+function attachSourceMetadata(stall: TeaStall): TeaStall {
+  const gm = GOOGLE_MAPS_STALL_MAP.get(stall.id);
+  if (gm) {
+    return {
+      ...stall,
+      source: "google_maps",
+      google_maps: gm.google_maps,
+    };
+  }
+  if (DISTRICT_DIRECTORY_STALL_MAP.has(stall.id)) {
+    return {
+      ...stall,
+      source: "directory",
+      google_maps: null,
+    };
+  }
+  return {
+    ...stall,
+    source: stall.source ?? "community",
+    google_maps: stall.google_maps ?? null,
+  };
+}
+
+function applyStallFiltersAndSort(
+  stalls: TeaStall[],
+  filters: StallQueryFilters,
+  sortBy: SortOption
+): TeaStall[] {
+  const source = filters.source ?? "all";
+  let result = stalls.map(attachSourceMetadata);
+
+  if (source === "public") {
+    result = result.filter((s) => s.source === "community" || s.review_count > 0);
+  } else if (source === "google_maps") {
+    result = result.filter((s) => s.google_maps != null);
+  }
+
+  if (filters.radiusMeters && filters.lat != null && filters.lng != null) {
+    result = result.filter(
+      (s) => s.distance_meters !== undefined && s.distance_meters <= filters.radiusMeters!
+    );
+  }
+
+  if (filters.search && filters.search.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    result = result.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.district.toLowerCase().includes(q) ||
+        s.upazila.toLowerCase().includes(q) ||
+        s.address.toLowerCase().includes(q) ||
+        (s.description && s.description.toLowerCase().includes(q))
+    );
+  }
+
+  if (filters.division && filters.division.trim()) {
+    const divDistricts = new Set(
+      getDistrictsByDivision(filters.division).map((d) => d.nameBn.toLowerCase())
+    );
+    result = result.filter((s) => divDistricts.has(s.district.toLowerCase()));
+  }
+
+  if (filters.district && filters.district.trim()) {
+    const d = filters.district.trim().toLowerCase();
+    result = result.filter((s) => s.district.toLowerCase() === d);
+  }
+
+  if (filters.teaType) {
+    result = result.filter((s) => s.tea_types.includes(filters.teaType!));
+  }
+
+  if (filters.maxPrice !== undefined && filters.maxPrice !== null) {
+    result = result.filter((s) => s.tea_price !== null && s.tea_price <= filters.maxPrice!);
+  }
+
+  if (filters.minRating !== undefined && filters.minRating !== null) {
+    result = result.filter((s) => {
+      const effectiveRating =
+        source === "google_maps"
+          ? (s.google_maps?.rating ?? 0)
+          : s.review_count > 0
+            ? s.avg_rating
+            : (s.google_maps?.rating ?? 0);
+      return effectiveRating >= filters.minRating!;
+    });
+  }
+
+  result.sort((a, b) => {
+    switch (sortBy) {
+      case "nearest":
+        return (a.distance_meters ?? Number.MAX_SAFE_INTEGER) - (b.distance_meters ?? Number.MAX_SAFE_INTEGER);
+      case "lowest_price":
+        return (a.tea_price ?? 999999) - (b.tea_price ?? 999999);
+      case "recently_added":
+        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+      case "best_taste":
+        return b.rating_breakdown.taste - a.rating_breakdown.taste;
+      case "cleanest":
+        return b.rating_breakdown.cleanliness - a.rating_breakdown.cleanliness;
+      case "highest_rated":
+      default: {
+        const scoreA =
+          source === "google_maps"
+            ? (a.google_maps?.rating ?? 0)
+            : source === "public"
+              ? a.weighted_rating
+              : a.review_count > 0
+                ? a.weighted_rating
+                : (a.google_maps?.rating ?? 0) * 0.95;
+        const scoreB =
+          source === "google_maps"
+            ? (b.google_maps?.rating ?? 0)
+            : source === "public"
+              ? b.weighted_rating
+              : b.review_count > 0
+                ? b.weighted_rating
+                : (b.google_maps?.rating ?? 0) * 0.95;
+        if (scoreB !== scoreA) {
+          return scoreB - scoreA;
+        }
+        const countA = source === "google_maps" ? (a.google_maps?.review_count ?? 0) : a.review_count;
+        const countB = source === "google_maps" ? (b.google_maps?.review_count ?? 0) : b.review_count;
+        return countB - countA;
+      }
+    }
+  });
+
+  return result;
+}
+
+function mergeGoogleMapsStalls(
+  dbStalls: TeaStall[],
+  userLat?: number | null,
+  userLng?: number | null
+): TeaStall[] {
+  const existingIds = new Set(dbStalls.map((s) => s.id));
+  const merged = dbStalls.map(attachSourceMetadata);
+
+  for (const gm of GOOGLE_MAPS_STALLS) {
+    if (existingIds.has(gm.id)) continue;
+    existingIds.add(gm.id);
+    const distanceMeters =
+      userLat !== undefined &&
+      userLat !== null &&
+      userLng !== undefined &&
+      userLng !== null
+        ? haversineDistanceMeters(userLat, userLng, gm.latitude, gm.longitude)
+        : undefined;
+    merged.push(toHydratedGoogleMapsStall(gm, distanceMeters));
+  }
+
+  for (const dir of DISTRICT_DIRECTORY_STALLS) {
+    if (existingIds.has(dir.id)) continue;
+    existingIds.add(dir.id);
+    const distanceMeters =
+      userLat !== undefined &&
+      userLat !== null &&
+      userLng !== undefined &&
+      userLng !== null
+        ? haversineDistanceMeters(userLat, userLng, dir.latitude, dir.longitude)
+        : undefined;
+    merged.push({ ...dir, distance_meters: distanceMeters });
+  }
+
+  return merged;
+}
+
 export async function listStalls(filters: StallQueryFilters = {}): Promise<TeaStall[]> {
   const sortBy = filters.sortBy ?? "highest_rated";
   const limit = Math.min(100, Math.max(1, filters.limit ?? 24));
@@ -182,7 +362,7 @@ export async function listStalls(filters: StallQueryFilters = {}): Promise<TeaSt
     });
 
     if (!error && Array.isArray(data)) {
-      return data.map((row) => ({
+      const dbMapped: TeaStall[] = data.map((row) => ({
         id: row.id,
         name: row.name,
         description: row.description,
@@ -212,6 +392,8 @@ export async function listStalls(filters: StallQueryFilters = {}): Promise<TeaSt
             ? Math.round(Number(row.distance_meters))
             : undefined,
       }));
+      const merged = mergeGoogleMapsStalls(dbMapped, filters.lat, filters.lng);
+      return applyStallFiltersAndSort(merged, filters, sortBy).slice(offset, offset + limit);
     }
     if (error) {
       console.error("Supabase get_stalls_catalog error:", error.message);
@@ -228,67 +410,11 @@ export async function listStalls(filters: StallQueryFilters = {}): Promise<TeaSt
       ? approvedReviews.reduce((acc, r) => acc + r.overall_rating, 0) / approvedReviews.length
       : DEFAULT_GLOBAL_MEAN;
 
-  let hydrated = approvedStalls.map((s) =>
+  const dbHydrated = approvedStalls.map((s) =>
     hydrateLocalStall(s, db.reviews, db.photos, globalMean, filters.lat, filters.lng)
   );
-
-  if (filters.radiusMeters && filters.lat != null && filters.lng != null) {
-    hydrated = hydrated.filter(
-      (s) => s.distance_meters !== undefined && s.distance_meters <= filters.radiusMeters!
-    );
-  }
-
-  if (filters.search && filters.search.trim()) {
-    const q = filters.search.trim().toLowerCase();
-    hydrated = hydrated.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        s.district.toLowerCase().includes(q) ||
-        s.upazila.toLowerCase().includes(q) ||
-        s.address.toLowerCase().includes(q) ||
-        (s.description && s.description.toLowerCase().includes(q))
-    );
-  }
-
-  if (filters.district && filters.district.trim()) {
-    const d = filters.district.trim().toLowerCase();
-    hydrated = hydrated.filter((s) => s.district.toLowerCase() === d);
-  }
-
-  if (filters.teaType) {
-    hydrated = hydrated.filter((s) => s.tea_types.includes(filters.teaType!));
-  }
-
-  if (filters.maxPrice !== undefined && filters.maxPrice !== null) {
-    hydrated = hydrated.filter((s) => s.tea_price !== null && s.tea_price <= filters.maxPrice!);
-  }
-
-  if (filters.minRating !== undefined && filters.minRating !== null) {
-    hydrated = hydrated.filter((s) => s.avg_rating >= filters.minRating!);
-  }
-
-  hydrated.sort((a, b) => {
-    switch (sortBy) {
-      case "nearest":
-        return (a.distance_meters ?? Number.MAX_SAFE_INTEGER) - (b.distance_meters ?? Number.MAX_SAFE_INTEGER);
-      case "lowest_price":
-        return (a.tea_price ?? 999999) - (b.tea_price ?? 999999);
-      case "recently_added":
-        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-      case "best_taste":
-        return b.rating_breakdown.taste - a.rating_breakdown.taste;
-      case "cleanest":
-        return b.rating_breakdown.cleanliness - a.rating_breakdown.cleanliness;
-      case "highest_rated":
-      default:
-        if (b.weighted_rating !== a.weighted_rating) {
-          return b.weighted_rating - a.weighted_rating;
-        }
-        return b.review_count - a.review_count;
-    }
-  });
-
-  return hydrated.slice(offset, offset + limit);
+  const merged = mergeGoogleMapsStalls(dbHydrated, filters.lat, filters.lng);
+  return applyStallFiltersAndSort(merged, filters, sortBy).slice(offset, offset + limit);
 }
 
 export async function getStallById(
@@ -306,7 +432,26 @@ export async function getStallById(
       .eq("status", "approved")
       .maybeSingle();
 
-    if (error || !stall) return null;
+    if (error || !stall) {
+      const gm = GOOGLE_MAPS_STALL_MAP.get(id);
+      if (gm) {
+        const dist =
+          userLat != null && userLng != null
+            ? haversineDistanceMeters(userLat, userLng, gm.latitude, gm.longitude)
+            : undefined;
+        return {
+          ...toHydratedGoogleMapsStall(gm, dist),
+          reviews: [],
+        };
+      }
+      const dir = DISTRICT_DIRECTORY_STALL_MAP.get(id);
+      if (!dir) return null;
+      const dist =
+        userLat != null && userLng != null
+          ? haversineDistanceMeters(userLat, userLng, dir.latitude, dir.longitude)
+          : undefined;
+      return { ...dir, distance_meters: dist, reviews: [] };
+    }
 
     const [{ data: reviews }, { data: photos }] = await Promise.all([
       supabase
@@ -341,38 +486,61 @@ export async function getStallById(
         : undefined;
 
     return {
-      id: stall.id,
-      name: stall.name,
-      description: stall.description,
-      district: stall.district,
-      upazila: stall.upazila,
-      address: stall.address,
-      latitude: Number(stall.latitude),
-      longitude: Number(stall.longitude),
-      tea_price: stall.tea_price,
-      tea_types: (stall.tea_types ?? []) as TeaType[],
-      status: stall.status as StallStatus,
-      created_at: stall.created_at,
-      updated_at: stall.updated_at,
-      avg_rating: summary.avg_rating,
-      weighted_rating: summary.weighted_rating,
-      review_count: summary.review_count,
-      rating_breakdown: summary.rating_breakdown,
-      photos: (photos ?? []) as TeaStallPhoto[],
+      ...attachSourceMetadata({
+        id: stall.id,
+        name: stall.name,
+        description: stall.description,
+        district: stall.district,
+        upazila: stall.upazila,
+        address: stall.address,
+        latitude: Number(stall.latitude),
+        longitude: Number(stall.longitude),
+        tea_price: stall.tea_price,
+        tea_types: (stall.tea_types ?? []) as TeaType[],
+        status: stall.status as StallStatus,
+        created_at: stall.created_at,
+        updated_at: stall.updated_at,
+        avg_rating: summary.avg_rating,
+        weighted_rating: summary.weighted_rating,
+        review_count: summary.review_count,
+        rating_breakdown: summary.rating_breakdown,
+        photos: (photos ?? []) as TeaStallPhoto[],
+        distance_meters,
+      }),
       reviews: typedReviews,
-      distance_meters,
     };
   }
 
   const { db } = await readActiveStore();
   const stall = db.tea_stalls.find((s) => s.id === id && s.status === "approved");
-  if (!stall) return null;
+  if (!stall) {
+    const gm = GOOGLE_MAPS_STALL_MAP.get(id);
+    if (gm) {
+      const dist =
+        userLat != null && userLng != null
+          ? haversineDistanceMeters(userLat, userLng, gm.latitude, gm.longitude)
+          : undefined;
+      return {
+        ...toHydratedGoogleMapsStall(gm, dist),
+        reviews: [],
+      };
+    }
+    const dir = DISTRICT_DIRECTORY_STALL_MAP.get(id);
+    if (!dir) return null;
+    const dist =
+      userLat != null && userLng != null
+        ? haversineDistanceMeters(userLat, userLng, dir.latitude, dir.longitude)
+        : undefined;
+    return { ...dir, distance_meters: dist, reviews: [] };
+  }
 
   const reviews = db.reviews
     .filter((r) => r.tea_stall_id === id)
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-  const hydrated = hydrateLocalStall(stall, db.reviews, db.photos, DEFAULT_GLOBAL_MEAN, userLat, userLng);
+  const hydrated = attachSourceMetadata(
+    hydrateLocalStall(stall, db.reviews, db.photos, DEFAULT_GLOBAL_MEAN, userLat, userLng)
+  );
   return {
     ...hydrated,
     reviews,
@@ -574,7 +742,7 @@ export async function createStallSubmission(
   if (photo) {
     if (d1) {
       // Store compact Data URI directly in D1 when no object storage is configured
-      if (photo.buffer.byteLength <= 1_500_000) {
+      if (photo.buffer.byteLength <= 600_000) {
         photoUrl = `data:${photo.mimeType};base64,${photo.buffer.toString("base64")}`;
       }
     } else {
@@ -695,6 +863,7 @@ export async function createReviewForStall(
   input: CreateReviewInput
 ): Promise<TeaStallReview> {
   const admin = getAdminSupabaseClient();
+  const gmStall = GOOGLE_MAPS_STALL_MAP.get(stallId) ?? DISTRICT_DIRECTORY_STALL_MAP.get(stallId);
 
   if (admin && hasServerSupabaseConfig()) {
     const { data: stall } = await admin
@@ -705,7 +874,23 @@ export async function createReviewForStall(
       .maybeSingle();
 
     if (!stall) {
-      throw new Error("Tea stall not found or not yet approved.");
+      if (gmStall) {
+        await admin.from("tea_stalls").upsert({
+          id: gmStall.id,
+          name: gmStall.name,
+          description: gmStall.description,
+          district: gmStall.district,
+          upazila: gmStall.upazila,
+          address: gmStall.address,
+          latitude: gmStall.latitude,
+          longitude: gmStall.longitude,
+          tea_price: gmStall.tea_price,
+          tea_types: gmStall.tea_types,
+          status: "approved",
+        });
+      } else {
+        throw new Error("Tea stall not found or not yet approved.");
+      }
     }
 
     const { data, error } = await admin
@@ -741,9 +926,54 @@ export async function createReviewForStall(
   }
 
   const { db, d1 } = await readActiveStore();
-  const stall = db.tea_stalls.find((s) => s.id === stallId && s.status === "approved");
+  let stall = db.tea_stalls.find((s) => s.id === stallId && s.status === "approved");
   if (!stall) {
-    throw new Error("Tea stall not found or not yet approved.");
+    if (gmStall) {
+      const now = new Date().toISOString();
+      const inserted: StoredStallRecord = {
+        id: gmStall.id,
+        name: gmStall.name,
+        description: gmStall.description,
+        district: gmStall.district,
+        upazila: gmStall.upazila,
+        address: gmStall.address,
+        latitude: gmStall.latitude,
+        longitude: gmStall.longitude,
+        tea_price: gmStall.tea_price,
+        tea_types: gmStall.tea_types,
+        status: "approved",
+        created_at: now,
+        updated_at: now,
+      };
+      if (d1) {
+        await d1
+          .prepare(
+            `INSERT OR IGNORE INTO tea_stalls (id, name, description, district, upazila, address, latitude, longitude, tea_price, tea_types, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            inserted.id,
+            inserted.name,
+            inserted.description,
+            inserted.district,
+            inserted.upazila,
+            inserted.address,
+            inserted.latitude,
+            inserted.longitude,
+            inserted.tea_price,
+            JSON.stringify(inserted.tea_types),
+            inserted.status,
+            inserted.created_at,
+            inserted.updated_at
+          )
+          .run();
+      } else {
+        db.tea_stalls.push(inserted);
+      }
+      stall = inserted;
+    } else {
+      throw new Error("Tea stall not found or not yet approved.");
+    }
   }
 
   const review: TeaStallReview = {

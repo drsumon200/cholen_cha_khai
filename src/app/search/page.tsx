@@ -1,21 +1,29 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { LocateFixed, MapPinPlus, Search, SlidersHorizontal } from "lucide-react";
 import { TeaStallCard, TeaStallCardSkeleton } from "@/components/TeaStallCard";
 import { useLanguage } from "@/context/LanguageContext";
-import { BANGLADESH_DISTRICTS } from "@/lib/bangladesh-locations";
+import {
+  BANGLADESH_DIVISIONS,
+  getDistrictsByDivision,
+} from "@/lib/bangladesh-locations";
 import { TEA_TYPES } from "@/lib/tea-types";
-import { SortOption, TeaStall, TeaType } from "@/types/tea-stall";
+import { SortOption, SourceFilter, TeaStall, TeaType } from "@/types/tea-stall";
 
 function SearchContent() {
   const { lang, t } = useLanguage();
   const searchParams = useSearchParams();
 
   const [query, setQuery] = useState(searchParams.get("q") || "");
+  const [division, setDivision] = useState(searchParams.get("division") || "");
   const [district, setDistrict] = useState(searchParams.get("district") || "");
+  const filteredDistricts = useMemo(
+    () => getDistrictsByDivision(division),
+    [division]
+  );
   const [teaType, setTeaType] = useState<TeaType | "">(
     (searchParams.get("teaType") as TeaType) || ""
   );
@@ -23,6 +31,9 @@ function SearchContent() {
   const [minRating, setMinRating] = useState(searchParams.get("minRating") || "");
   const [sortBy, setSortBy] = useState<SortOption>(
     (searchParams.get("sort") as SortOption) || "highest_rated"
+  );
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>(
+    (searchParams.get("source") as SourceFilter) || "all"
   );
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
 
@@ -39,10 +50,12 @@ function SearchContent() {
     try {
       const sp = new URLSearchParams();
       if (query.trim()) sp.set("q", query.trim());
+      if (division) sp.set("division", division);
       if (district) sp.set("district", district);
       if (teaType) sp.set("teaType", teaType);
       if (maxPrice) sp.set("maxPrice", maxPrice);
       if (minRating) sp.set("minRating", minRating);
+      if (sourceFilter !== "all") sp.set("source", sourceFilter);
       if (userLocation) {
         sp.set("lat", String(userLocation.lat));
         sp.set("lng", String(userLocation.lng));
@@ -58,7 +71,7 @@ function SearchContent() {
     } finally {
       setLoading(false);
     }
-  }, [query, district, teaType, maxPrice, minRating, sortBy, userLocation]);
+  }, [query, division, district, teaType, maxPrice, minRating, sortBy, sourceFilter, userLocation]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -125,7 +138,7 @@ function SearchContent() {
         {/* Search & Filter Panel */}
         <div className="rounded-3xl border border-[#e2dac9] bg-white p-5 shadow-xs">
           <div className="grid gap-3 md:grid-cols-12">
-            <div className="relative md:col-span-5">
+            <div className="relative md:col-span-3">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6d8575]" />
               <input
                 type="text"
@@ -138,13 +151,38 @@ function SearchContent() {
 
             <div className="md:col-span-2">
               <select
+                value={division}
+                onChange={(e) => {
+                  const nextDiv = e.target.value;
+                  setDivision(nextDiv);
+                  if (district) {
+                    const allowed = getDistrictsByDivision(nextDiv);
+                    if (!allowed.some((d) => d.nameBn === district)) {
+                      setDistrict("");
+                    }
+                  }
+                }}
+                aria-label={lang === "bn" ? "বিভাগ" : "Division"}
+                className="w-full rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-3 py-2.5 text-sm text-[#1b241e]"
+              >
+                <option value="">{lang === "bn" ? "সকল বিভাগ" : "All Divisions"}</option>
+                {BANGLADESH_DIVISIONS.map((div) => (
+                  <option key={div.nameEn} value={div.nameBn}>
+                    {lang === "bn" ? div.nameBn : div.nameEn}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <select
                 value={district}
                 onChange={(e) => setDistrict(e.target.value)}
                 aria-label={t.add.district}
                 className="w-full rounded-xl border border-[#e2dac9] bg-[#faf7f0] px-3 py-2.5 text-sm text-[#1b241e]"
               >
                 <option value="">{t.common.allDistricts}</option>
-                {BANGLADESH_DISTRICTS.map((d) => (
+                {filteredDistricts.map((d) => (
                   <option key={d.nameEn} value={d.nameBn}>
                     {lang === "bn" ? d.nameBn : d.nameEn}
                   </option>
@@ -192,7 +230,42 @@ function SearchContent() {
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#f2ece0] pt-3">
+          {/* Subgroup Switcher: All vs Public vs Google Maps */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#f2ece0] pt-3">
+            <span className="text-xs font-semibold text-[#56645b]">
+              {lang === "bn" ? "রিভিউয়ের উৎস:" : "Source:"}
+            </span>
+            {(
+              [
+                { id: "all" as SourceFilter, bn: "সব দোকান", en: "All Stalls" },
+                {
+                  id: "public" as SourceFilter,
+                  bn: "পাবলিক রিভিউ অনুযায়ী",
+                  en: "According to Public",
+                },
+                {
+                  id: "google_maps" as SourceFilter,
+                  bn: "গুগল ম্যাপ রিভিউ অনুযায়ী",
+                  en: "According to Google Maps",
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSourceFilter(opt.id)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                  sourceFilter === opt.id
+                    ? "bg-[#1a3a2a] text-[#faf7f0]"
+                    : "bg-[#f2ece0] text-[#1b241e] hover:bg-[#e6ede8]"
+                }`}
+              >
+                {lang === "bn" ? opt.bn : opt.en}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[#f2ece0] pt-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#56645b]">
                 <SlidersHorizontal className="h-3.5 w-3.5" />

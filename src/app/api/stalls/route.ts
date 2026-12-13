@@ -6,9 +6,9 @@ import {
   listStalls,
 } from "@/lib/stalls-service";
 import { createStallSchema, VALID_TEA_TYPES } from "@/lib/validation";
-import { SortOption, TeaType } from "@/types/tea-stall";
+import { SortOption, SourceFilter, TeaType } from "@/types/tea-stall";
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 1024 * 1024; // 1 MB max after client-side compression
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export async function GET(request: NextRequest) {
@@ -18,6 +18,7 @@ export async function GET(request: NextRequest) {
     const lng = sp.get("lng") ? Number(sp.get("lng")) : null;
     const radiusMeters = sp.get("radius") ? Number(sp.get("radius")) : null;
     const search = sp.get("q");
+    const division = sp.get("division");
     const district = sp.get("district");
     const rawTeaType = sp.get("teaType");
     const teaType =
@@ -27,6 +28,9 @@ export async function GET(request: NextRequest) {
     const maxPrice = sp.get("maxPrice") ? Number(sp.get("maxPrice")) : null;
     const minRating = sp.get("minRating") ? Number(sp.get("minRating")) : null;
     const sortBy = (sp.get("sort") as SortOption) || "highest_rated";
+    const rawSource = sp.get("source");
+    const source: SourceFilter =
+      rawSource === "public" || rawSource === "google_maps" ? rawSource : "all";
     const limit = sp.get("limit") ? Number(sp.get("limit")) : 24;
     const offset = sp.get("offset") ? Number(sp.get("offset")) : 0;
 
@@ -35,11 +39,13 @@ export async function GET(request: NextRequest) {
       lng: Number.isFinite(lng) ? lng : null,
       radiusMeters: Number.isFinite(radiusMeters) ? radiusMeters : null,
       search,
+      division,
       district,
       teaType,
       maxPrice: Number.isFinite(maxPrice) ? maxPrice : null,
       minRating: Number.isFinite(minRating) ? minRating : null,
       sortBy,
+      source,
       limit: Number.isFinite(limit) ? limit : 24,
       offset: Number.isFinite(offset) ? offset : 0,
     });
@@ -104,7 +110,7 @@ export async function POST(request: NextRequest) {
       if (file instanceof File && file.size > 0) {
         if (file.size > MAX_IMAGE_BYTES) {
           return NextResponse.json(
-            { error: "Photo exceeds the 5 MB size limit." },
+            { error: "Photo exceeds the 1 MB compressed size limit." },
             { status: 400 }
           );
         }

@@ -18,21 +18,26 @@ import { InteractiveTeaMap } from "@/components/InteractiveTeaMap";
 import { TeaStallCard } from "@/components/TeaStallCard";
 import { useLanguage } from "@/context/LanguageContext";
 import { TEA_TYPES } from "@/lib/tea-types";
-import { PlatformStats, TeaStall } from "@/types/tea-stall";
+import { PlatformStats, SourceFilter, TeaStall } from "@/types/tea-stall";
 
 export function HomeClient({
   stats,
   topRatedStalls,
   recentStalls,
+  publicTopStalls,
+  googleMapsTopStalls,
   mapPreviewStalls,
 }: {
   stats: PlatformStats;
   topRatedStalls: TeaStall[];
   recentStalls: TeaStall[];
+  publicTopStalls: TeaStall[];
+  googleMapsTopStalls: TeaStall[];
   mapPreviewStalls: TeaStall[];
 }) {
   const { lang, t } = useLanguage();
   const [selectedStall, setSelectedStall] = useState<TeaStall | null>(null);
+  const [sourceSubgroup, setSourceSubgroup] = useState<SourceFilter>("all");
   const hasRealData = stats.total_stalls > 0;
   const usingLocalFallback = stats.backend_mode === "local_dev";
 
@@ -242,7 +247,91 @@ export function HomeClient({
           </Link>
         </div>
 
-        {topRatedStalls.length === 0 && recentStalls.length === 0 ? (
+        {/* Subgroup Switcher: All vs Public Reviews vs Google Maps Reviews */}
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          {(
+            [
+              {
+                id: "all" as SourceFilter,
+                bn: "সব দোকান",
+                en: "All Stalls",
+              },
+              {
+                id: "public" as SourceFilter,
+                bn: "পাবলিক রিভিউ অনুযায়ী",
+                en: "According to Public",
+              },
+              {
+                id: "google_maps" as SourceFilter,
+                bn: "গুগল ম্যাপ রিভিউ অনুযায়ী",
+                en: "According to Google Maps",
+              },
+            ] as const
+          ).map((tab) => {
+            const active = sourceSubgroup === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSourceSubgroup(tab.id)}
+                className={`rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
+                  active
+                    ? "bg-[#1a3a2a] text-[#faf7f0] shadow-xs"
+                    : "border border-[#e2dac9] bg-white text-[#1b241e] hover:bg-[#e6ede8]"
+                }`}
+              >
+                {lang === "bn" ? tab.bn : tab.en}
+              </button>
+            );
+          })}
+        </div>
+
+        {sourceSubgroup === "public" ? (
+          publicTopStalls.length === 0 ? (
+            <div className="mt-8 rounded-3xl border border-dashed border-[#cfc6b4] bg-white/80 p-10 text-center">
+              <Coffee className="mx-auto h-10 w-10 text-[#6d8575]" />
+              <h3 className="mt-4 text-lg font-bold text-[#1b241e]">
+                {t.stories.emptyTitle}
+              </h3>
+              <p className="mx-auto mt-2 max-w-lg text-sm text-[#56645b]">
+                {t.stories.emptyDescription}
+              </p>
+              <Link
+                href="/add"
+                className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#1a3a2a] px-5 py-3 text-sm font-semibold text-[#faf7f0] hover:bg-[#12291e]"
+              >
+                <MapPinPlus className="h-4 w-4 text-[#e0a255]" />
+                <span>{t.stories.addFirstCta}</span>
+              </Link>
+            </div>
+          ) : (
+            <div className="mt-8">
+              <h3 className="mb-4 text-base font-bold text-[#1a3a2a]">
+                {lang === "bn"
+                  ? "পাবলিক রিভিউ অনুযায়ী সেরা চায়ের দোকান"
+                  : "Top Rated According to Public Reviews"}
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {publicTopStalls.map((stall) => (
+                  <TeaStallCard key={stall.id} stall={stall} />
+                ))}
+              </div>
+            </div>
+          )
+        ) : sourceSubgroup === "google_maps" ? (
+          <div className="mt-8">
+            <h3 className="mb-4 text-base font-bold text-[#1a3a2a]">
+              {lang === "bn"
+                ? "গুগল ম্যাপ রিভিউ অনুযায়ী সেরা চায়ের দোকান"
+                : "Top Rated According to Google Maps"}
+            </h3>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {googleMapsTopStalls.map((stall) => (
+                <TeaStallCard key={stall.id} stall={stall} />
+              ))}
+            </div>
+          </div>
+        ) : topRatedStalls.length === 0 && recentStalls.length === 0 ? (
           <div className="mt-8 rounded-3xl border border-dashed border-[#cfc6b4] bg-white/80 p-10 text-center">
             <Coffee className="mx-auto h-10 w-10 text-[#6d8575]" />
             <h3 className="mt-4 text-lg font-bold text-[#1b241e]">

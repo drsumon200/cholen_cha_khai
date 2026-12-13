@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { BANGLADESH_DISTRICTS } from "@/lib/bangladesh-locations";
 import {
   createReportForStall,
   createReviewForStall,
@@ -48,8 +49,12 @@ describe("Stalls service end-to-end lifecycle", () => {
     expect(created.status).toBe("pending");
 
     // Public list should still hide pending stalls
-    const publicBeforeApprove = await listStalls();
+    const publicBeforeApprove = await listStalls({ source: "public" });
     expect(publicBeforeApprove).toHaveLength(0);
+
+    // Google Maps stalls should be available under google_maps / all
+    const gmStalls = await listStalls({ source: "google_maps" });
+    expect(gmStalls.length).toBeGreaterThan(10);
 
     // 2. Duplicate submission near same coordinates should throw DuplicateStallError
     await expect(
@@ -94,6 +99,7 @@ describe("Stalls service end-to-end lifecycle", () => {
       lng: 91.869,
       radiusMeters: 2000,
       sortBy: "nearest",
+      source: "public",
     });
     expect(nearby).toHaveLength(1);
     expect(nearby[0].distance_meters).toBeLessThan(200);
@@ -104,5 +110,41 @@ describe("Stalls service end-to-end lifecycle", () => {
     expect(queueAfterReport.open_reports).toHaveLength(1);
     const resolved = await resolveReportStatus(report.id, "resolved");
     expect(resolved).toBe(true);
+  });
+
+  it("supports reviewing a Google Maps stall so it holds both Google Maps and organic public reviews", async () => {
+    const gmStalls = await listStalls({ source: "google_maps", limit: 5 });
+    const target = gmStalls[0]!;
+    expect(target.google_maps).toBeTruthy();
+
+    await createReviewForStall(target.id, {
+      taste_rating: 5,
+      price_rating: 5,
+      environment_rating: 5,
+      cleanliness_rating: 4,
+      service_rating: 5,
+      review_text: "অর্গানিক পাবলিক রিভিউ!",
+    });
+
+    const detail = await getStallById(target.id);
+    expect(detail).not.toBeNull();
+    expect(detail!.reviews).toHaveLength(1);
+    expect(detail!.google_maps?.reviews.length).toBeGreaterThan(0);
+
+    const publicList = await listStalls({ source: "public" });
+    expect(publicList.some((s) => s.id === target.id)).toBe(true);
+  });
+
+  it("provides at least 12 stalls in every one of the 64 districts and filters by division", async () => {
+    expect(BANGLADESH_DISTRICTS).toHaveLength(64);
+    for (const d of BANGLADESH_DISTRICTS) {
+      const districtStalls = await listStalls({ district: d.nameBn, limit: 50 });
+      expect(districtStalls.length).toBeGreaterThanOrEqual(12);
+    }
+
+    const sylhetDivStalls = await listStalls({ division: "সিলেট", limit: 100 });
+    expect(sylhetDivStalls.length).toBeGreaterThanOrEqual(48);
+    const sylhetDistricts = new Set(["সিলেট", "মৌলভীবাজার", "হবিগঞ্জ", "সুনামগঞ্জ"]);
+    expect(sylhetDivStalls.every((s) => sylhetDistricts.has(s.district))).toBe(true);
   });
 });

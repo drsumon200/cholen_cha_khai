@@ -33,7 +33,23 @@ export function TeaStallCard({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <RatingBadge rating={stall.avg_rating} reviewCount={stall.review_count} />
+              {stall.review_count > 0 || !stall.google_maps ? (
+                <RatingBadge rating={stall.avg_rating} reviewCount={stall.review_count} />
+              ) : null}
+              {stall.google_maps && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-800"
+                  title={lang === "bn" ? "গুগল ম্যাপ রেটিং" : "Google Maps Rating"}
+                >
+                  <span className="font-bold">G</span>
+                  <span>★ {stall.google_maps.rating.toFixed(1)}</span>
+                  <span className="text-blue-600/80">
+                    ({stall.google_maps.review_count >= 1000
+                      ? `${(stall.google_maps.review_count / 1000).toFixed(1)}k`
+                      : stall.google_maps.review_count})
+                  </span>
+                </span>
+              )}
               {stall.tea_price !== null && (
                 <span className="rounded-md bg-[#faf7f0] border border-[#e2dac9] px-2 py-0.5 text-xs font-semibold text-[#b8543b]">
                   {formatCurrencyBDT(stall.tea_price, lang)}

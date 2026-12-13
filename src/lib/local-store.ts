@@ -40,12 +40,22 @@ export interface StoredContributionRecord {
   submitted_at: string;
 }
 
+export interface StoredRateLimitEvent {
+  id: string;
+  action: string;
+  actor_hash: string;
+  target_id: string | null;
+  content_hash: string | null;
+  created_at: string;
+}
+
 export interface LocalDatabaseSchema {
   tea_stalls: StoredStallRecord[];
   reviews: TeaStallReview[];
   photos: TeaStallPhoto[];
   reports: StoredReportRecord[];
   contributions: StoredContributionRecord[];
+  rate_limit_events?: StoredRateLimitEvent[];
 }
 
 function getDataDir() {
@@ -86,6 +96,7 @@ export async function readLocalStore(): Promise<LocalDatabaseSchema> {
       photos: parsed.photos ?? [],
       reports: parsed.reports ?? [],
       contributions: parsed.contributions ?? [],
+      rate_limit_events: parsed.rate_limit_events ?? [],
     };
   } catch {
     return memoryFallback;

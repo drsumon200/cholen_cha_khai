@@ -49,6 +49,10 @@ export function StallDetailsClient({
   const [reviewText, setReviewText] = useState("");
   const [website, setWebsite] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const [reviewTab, setReviewTab] = useState<"public" | "google_maps">(
+    initialStall.reviews.length > 0 || !initialStall.google_maps ? "public" : "google_maps"
+  );
 
   // Report Modal State
   const [reportOpen, setReportOpen] = useState(false);
@@ -156,9 +160,39 @@ export function StallDetailsClient({
           website,
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        code?: string;
+        retryAfterSeconds?: number;
+      };
       if (!res.ok) {
-        showToast(data.error || t.common.error, "error");
+        let errorMsg = data.error || t.common.error;
+        if (res.status === 429) {
+          if (data.code === "STALL_REVIEW_COOLDOWN") {
+            errorMsg =
+              lang === "bn"
+                ? "আপনি ইতিমধ্যে এই চায়ের দোকানে সম্প্রতি রিভিউ দিয়েছেন। ২৪ ঘণ্টা পর আবার চেষ্টা করুন।"
+                : "You have already reviewed this tea stall recently. Please try again after 24 hours.";
+            setReviewNotice(errorMsg);
+          } else if (data.code === "REVIEW_COOLDOWN") {
+            const secs = data.retryAfterSeconds ?? 60;
+            errorMsg =
+              lang === "bn"
+                ? `পরপর রিভিউ দেওয়া যাবে না। অনুগ্রহ করে ${secs} সেকেন্ড পর চেষ্টা করুন।`
+                : `Please wait ${secs} seconds before submitting another review.`;
+          } else if (data.code === "DUPLICATE_REVIEW") {
+            errorMsg =
+              lang === "bn"
+                ? "একই রিভিউ বারবার দেওয়া যাবে না।"
+                : "Duplicate review is not allowed.";
+          } else {
+            errorMsg =
+              lang === "bn"
+                ? "অল্প সময়ে অনেকগুলো রিভিউ দেওয়া হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।"
+                : "Too many reviews submitted in a short time. Please try again later.";
+          }
+        }
+        showToast(errorMsg, "error");
         return;
       }
 
@@ -169,6 +203,11 @@ export function StallDetailsClient({
       }
 
       setReviewText("");
+      setReviewNotice(
+        lang === "bn"
+          ? "আপনার রিভিউ যুক্ত হয়েছে। স্প্যাম প্রতিরোধে প্রতি ২৪ ঘণ্টায় একটি দোকানে একটি রিভিউ দেওয়া যায়।"
+          : "Your review has been added. To prevent spam, one review per stall is allowed every 24 hours."
+      );
       showToast(
         lang === "bn" ? "আপনার রিভিউ যুক্ত হয়েছে!" : "Your review has been added!",
         "success"
@@ -239,6 +278,16 @@ export function StallDetailsClient({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <RatingBadge rating={stall.avg_rating} reviewCount={stall.review_count} />
+                    {stall.google_maps && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-800">
+                        <span className="font-bold">G</span>
+                        <span>★ {stall.google_maps.rating.toFixed(1)}</span>
+                        <span className="text-blue-600/80">
+                          ({stall.google_maps.review_count.toLocaleString()}{" "}
+                          {lang === "bn" ? "গুগল ম্যাপ" : "Google Maps"})
+                        </span>
+                      </span>
+                    )}
                     {stall.weighted_rating > 0 && (
                       <span className="rounded-md bg-[#faf7f0] border border-[#e2dac9] px-2 py-0.5 text-[11px] font-medium text-[#56645b]">
                         {t.ratings.weighted}: {stall.weighted_rating.toFixed(2)}
@@ -341,6 +390,11 @@ export function StallDetailsClient({
             <section className="rounded-3xl border border-[#e2dac9] bg-white p-6 shadow-xs">
               <h2 className="text-lg font-bold text-[#142a1e]">{t.details.addReview}</h2>
               <p className="mt-1 text-xs text-[#56645b]">{t.add.noLoginBadge}</p>
+              {reviewNotice && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                  {reviewNotice}
+                </div>
+              )}
 
               <form onSubmit={handleSubmitReview} className="mt-4 space-y-3">
                 <input
@@ -389,13 +443,103 @@ export function StallDetailsClient({
               </form>
             </section>
 
-            {/* Community Reviews List */}
+            {/* Community & Google Maps Reviews Section */}
             <section className="rounded-3xl border border-[#e2dac9] bg-white p-6 shadow-xs">
-              <h2 className="text-lg font-bold text-[#142a1e]">
-                {t.details.communityReviews} ({stall.reviews.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-bold text-[#142a1e]">
+                  {lang === "bn" ? "রিভিউ ও অভিজ্ঞতা" : "Reviews & Experiences"}
+                </h2>
+                {stall.google_maps && (
+                  <div className="inline-flex rounded-xl border border-[#e2dac9] bg-[#faf7f0] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setReviewTab("public")}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        reviewTab === "public"
+                          ? "bg-[#1a3a2a] text-[#faf7f0]"
+                          : "text-[#1b241e] hover:bg-[#e6ede8]"
+                      }`}
+                    >
+                      {lang === "bn"
+                        ? `পাবলিক রিভিউ (${stall.reviews.length})`
+                        : `Public (${stall.reviews.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReviewTab("google_maps")}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        reviewTab === "google_maps"
+                          ? "bg-blue-700 text-white"
+                          : "text-blue-900 hover:bg-blue-50"
+                      }`}
+                    >
+                      {lang === "bn"
+                        ? `গুগল ম্যাপ (${stall.google_maps.review_count.toLocaleString()})`
+                        : `Google Maps (${stall.google_maps.review_count.toLocaleString()})`}
+                    </button>
+                  </div>
+                )}
+              </div>
 
-              {stall.reviews.length === 0 ? (
+              {reviewTab === "google_maps" && stall.google_maps ? (
+                <div className="mt-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-blue-200 bg-blue-50/70 p-4">
+                    <div>
+                      <p className="text-xs font-semibold text-blue-900">
+                        {lang === "bn"
+                          ? "গুগল ম্যাপস রেটিং সারসংক্ষেপ"
+                          : "Google Maps Rating Summary"}
+                      </p>
+                      <p className="mt-1 text-lg font-bold text-blue-950">
+                        ★ {stall.google_maps.rating.toFixed(1)} / 5.0{" "}
+                        <span className="text-xs font-medium text-blue-700">
+                          ({stall.google_maps.review_count.toLocaleString()}{" "}
+                          {lang === "bn" ? "টি রিভিউ" : "reviews"})
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReviewTab("public")}
+                      className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+                    >
+                      {lang === "bn"
+                        ? "পাবলিক রিভিউ দেখুন"
+                        : "Switch to Public Reviews"}
+                    </button>
+                  </div>
+
+                  {stall.google_maps.reviews.map((grev, idx) => (
+                    <div
+                      key={`${grev.author}-${idx}`}
+                      className="rounded-2xl border border-blue-100 bg-[#f8fbff] p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-blue-800">
+                            G
+                          </span>
+                          <span className="text-xs font-bold text-[#1b241e]">{grev.author}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2 py-0.5 text-xs font-semibold text-white">
+                            <Star className="h-3 w-3 fill-amber-300 text-amber-300" />
+                            {grev.rating.toFixed(1)}
+                          </span>
+                          {grev.relative_time && (
+                            <span className="text-[11px] text-[#6d8575]">
+                              {grev.relative_time}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <p className="mt-2.5 text-sm leading-relaxed text-[#1b241e]">
+                        {grev.text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : stall.reviews.length === 0 ? (
                 <p className="mt-4 text-sm text-[#56645b]">{t.details.noReviews}</p>
               ) : (
                 <div className="mt-4 space-y-4">
